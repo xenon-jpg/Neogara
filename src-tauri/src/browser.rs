@@ -75,7 +75,7 @@ pub struct BrowserState {
 }
 
 impl BrowserState {
-    fn new(app: &AppHandle) -> Result<Self, String> {
+    pub(crate) fn new(app: &AppHandle) -> Result<Self, String> {
         let normal_data_dir = app
             .path()
             .app_data_dir()
@@ -108,7 +108,7 @@ impl Drop for BrowserState {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TabEventPayload {
     #[serde(rename = "webContentsId")]
@@ -762,9 +762,18 @@ fn parse_reader_result(result: String) -> Result<serde_json::Value, String> {
 pub async fn reader_content(app: AppHandle, label: String) -> Result<serde_json::Value, String> {
     let webview = get_webview(&app, &label)?;
     let (sender, receiver) = tokio::sync::oneshot::channel();
+    // `eval_with_callback` accepts an `Fn`, so the one-shot sender must be
+    // taken through a mutex rather than moved out of the closure.
+    let sender = Mutex::new(Some(sender));
     webview
         .eval_with_callback(READER_SCRIPT, move |result| {
-            let _ = sender.send(result);
+            let pending = sender
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(sender) = pending {
+                let _ = sender.send(result);
+            }
         })
         .map_err(native_error)?;
     let result = tokio::time::timeout(Duration::from_secs(15), receiver)
