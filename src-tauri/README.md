@@ -29,7 +29,7 @@ Electron remains the full native browser implementation and fallback. The follow
 
 - Ghostery's external-request interception and cosmetic-filter IPC are not exposed by Tauri's high-level webview API. The Tauri settings UI disables that toggle instead of pretending that subresource blocking works.
 - Tauri's download hook does not expose Electron's pause/resume/cancel item API. Tauri reports native started/finished downloads, but those controls are disabled in its downloads panel.
-- Tauri's permission hook is synchronous. Saved allow/deny choices are honored; the asynchronous React confirmation flow and `permissionsReady` bridge are Electron-only.
+- Tauri's permission hook is synchronous. Saved allow/deny choices are honored; `ask` uses the platform default (which denies on Linux), and private tabs deny permission requests because the asynchronous React confirmation flow and `permissionsReady` bridge are Electron-only.
 - Native load-error, favicon and some history details depend on the platform webview. Reader mode uses JavaScript evaluation and does not claim a native readability engine.
 - Linux incognito isolation is temporary on-disk isolation. Windows and macOS have additional WebView2/WKWebView version requirements documented by Tauri.
 

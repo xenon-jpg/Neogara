@@ -232,10 +232,10 @@ fn permission_response(app: &AppHandle, label: &str, kind: PermissionKind) -> Pe
             None => return PermissionResponse::Default,
         }
     };
-    // Incognito always asks, just like the Electron private session. Tauri's
-    // synchronous hook cannot await the React prompt, so Default is deliberate.
+    // Tauri's synchronous hook cannot await the React prompt. Fail closed for
+    // private tabs instead of silently falling back to a platform prompt.
     if incognito {
-        return PermissionResponse::Default;
+        return PermissionResponse::Deny;
     }
     let site = hostname(&url);
     let permissions = state
@@ -381,7 +381,7 @@ pub async fn create_browser_webview(
         if tabs.contains_key(&label) {
             return Err(format!("Native webview «{label}» уже существует"));
         }
-        tabs.insert(label.clone(), TabRecord::new(url.clone(), incognito));
+        tabs.insert(label.clone(), TabRecord::new(parsed.to_string(), incognito));
         if incognito {
             state.incognito_data_dir.clone()
         } else {

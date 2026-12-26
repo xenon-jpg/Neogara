@@ -354,6 +354,8 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
 function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavigate, openInNewTab }: WebviewTabProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<TauriWebviewHandle | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const handlers = useRef({ onUpdate, onVisit, onNewTab, onNavigate, openInNewTab });
   handlers.current = { onUpdate, onVisit, onNewTab, onNavigate, openInNewTab };
 
@@ -443,10 +445,14 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
           width: Math.max(0, rect.width),
           height: Math.max(0, rect.height),
           incognito: Boolean(tab.incognito),
-          active,
+          active: activeRef.current,
         });
         if (disposed) return;
         register(tab.id, handle);
+        if (bridge.setWebviewActive) {
+          await bridge.setWebviewActive(tab.id, activeRef.current).catch(() => {});
+        }
+        if (disposed) return;
         syncBounds();
       } catch (error) {
         if (!disposed) {
@@ -1224,7 +1230,7 @@ export default function App() {
               onMoveBookmark={moveBookmark}
             />}
             {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} onControl={controlDownload} onRemove={removeDownload} desktop={isDesktop() && Boolean(window.neogara?.controlDownload)} />}
-            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} desktop={isDesktop()} onChange={updateSitePermission} onRemove={removeSitePermissions} />}
+            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} desktop={isDesktop()} nativeKind={nativeKind} onChange={updateSitePermission} onRemove={removeSitePermissions} />}
           </aside>
         </div>
       )}
@@ -1244,6 +1250,7 @@ export default function App() {
               onOpenPermissions={openPermissions}
               currentUrl={activeTab?.url || null}
               desktop={isDesktop()}
+              nativeKind={nativeKind}
               adBlockerSupported={nativeKind === 'electron'}
             />
           </div>

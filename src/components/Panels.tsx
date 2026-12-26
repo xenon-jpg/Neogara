@@ -260,6 +260,7 @@ interface SettingsPanelProps {
   onOpenPermissions: () => void;
   currentUrl?: string | null;
   desktop: boolean;
+  nativeKind?: 'electron' | 'tauri' | null;
   /** Tauri does not expose Electron's external-request Ghostery hook. */
   adBlockerSupported?: boolean;
   defaultTab?: SettingsTab;
@@ -276,6 +277,7 @@ export function SettingsPanel({
   onOpenPermissions,
   currentUrl,
   desktop,
+  nativeKind,
   adBlockerSupported,
   defaultTab = 'general',
 }: SettingsPanelProps) {
@@ -283,7 +285,8 @@ export function SettingsPanel({
   const active = SETTINGS_TABS.find((tab) => tab.id === activeTab) || SETTINGS_TABS[0];
   const shortcuts = settings.shortcuts || DEFAULT_SHORTCUTS;
   const exceptions = settings.adBlockExceptions || [];
-  const networkBlockingSupported = adBlockerSupported ?? desktop;
+  const shell = nativeKind ?? (desktop ? 'electron' : null);
+  const networkBlockingSupported = adBlockerSupported ?? shell === 'electron';
   const currentSite = siteHostname(currentUrl);
   const toggleException = () => {
     if (!currentSite) return;
@@ -316,7 +319,7 @@ export function SettingsPanel({
         {activeTab === 'privacy' && <>
           <SettingsGroup title="Защита" description="Блокировка рекламы и контроль сохранения посещений">
             <div className="settings-toggles">
-              <SettingsToggle title="Блокировщик рекламы" description={networkBlockingSupported ? 'Списки Brave, EasyList и uBlock Origin в desktop-версии' : desktop ? 'Полная блокировка запросов доступна в Electron; Tauri webview не перехватывает external requests' : 'Доступно в desktop-версии; веб-превью ограничено iframe'} checked={settings.adBlocker} disabled={!desktop || !networkBlockingSupported} onChange={(adBlocker) => onChange({ ...settings, adBlocker })} />
+              <SettingsToggle title="Блокировщик рекламы" description={networkBlockingSupported ? 'Списки Brave, EasyList и uBlock Origin в desktop-версии' : desktop ? 'Полная блокировка запросов доступна в Electron; Tauri webview не перехватывает external requests' : 'Доступно в desktop-версии; веб-превью ограничено iframe'} checked={networkBlockingSupported && settings.adBlocker} disabled={!desktop || !networkBlockingSupported} onChange={(adBlocker) => onChange({ ...settings, adBlocker })} />
               <SettingsToggle title="Сохранять историю" description="Записывать посещённые сайты на этом устройстве" checked={settings.saveHistory} onChange={(saveHistory) => onChange({ ...settings, saveHistory })} />
             </div>
           </SettingsGroup>
@@ -338,7 +341,7 @@ export function SettingsPanel({
           </div>
           <p className="settings-note">Правый клик по вкладке открывает закрепление и группы. Поиск по вкладкам: {shortcutLabel(shortcuts.tabSearch)}.</p>
           <div className="settings-actions settings-incognito-action"><button type="button" className="secondary-button" disabled={!desktop} onClick={onOpenIncognito}><EyeOff size={15} /> Открыть инкогнито-вкладку</button></div>
-          <p className="settings-note">{desktop ? 'Приватные вкладки не сохраняют историю, вкладки и данные cookie-сессии.' : 'Инкогнито доступно в desktop-версии; веб-превью не изолирует cookies.'}</p>
+          <p className="settings-note">{shell === 'tauri' ? 'Приватные вкладки не сохраняют историю и список вкладок; webview использует временный профиль, а полное очищение данных зависит от платформы.' : desktop ? 'Приватные вкладки не сохраняют историю, вкладки и данные cookie-сессии.' : 'Инкогнито доступно в desktop-версии; веб-превью не изолирует cookies.'}</p>
         </SettingsGroup>}
 
         {activeTab === 'data' && <>

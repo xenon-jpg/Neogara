@@ -7,6 +7,7 @@ interface PermissionsPanelProps {
   currentUrl: string | null;
   permissions: SitePermissionMap;
   desktop: boolean;
+  nativeKind?: 'electron' | 'tauri' | null;
   onChange: (site: string, key: SitePermissionKey, choice: PermissionChoice) => void;
   onRemove: (site: string) => void;
 }
@@ -31,8 +32,9 @@ function PermissionRules({ site, rules, desktop, onChange }: {
   );
 }
 
-export default function PermissionsPanel({ currentUrl, permissions, desktop, onChange, onRemove }: PermissionsPanelProps) {
+export default function PermissionsPanel({ currentUrl, permissions, desktop, nativeKind, onChange, onRemove }: PermissionsPanelProps) {
   const currentSite = siteHostname(currentUrl);
+  const shell = nativeKind ?? (desktop ? 'electron' : null);
   const sites = [...new Set([currentSite, ...Object.keys(permissions)].filter(Boolean))].sort();
   return (
     <div className="panel-body">
@@ -47,7 +49,7 @@ export default function PermissionsPanel({ currentUrl, permissions, desktop, onC
           </section>
         ))}
       </div>
-      <div className="panel-footnote"><ShieldCheck size={13} /> По умолчанию Neogara спрашивает перед доступом</div>
+      <div className="panel-footnote"><ShieldCheck size={13} /> {shell === 'tauri' ? 'Сохранённые allow/deny применяются; ask использует поведение платформы (на Linux — deny), приватные вкладки — deny. Подтверждение доступно только в Electron.' : desktop ? 'По умолчанию Neogara спрашивает перед доступом' : 'Веб-превью не запрашивает доступ к устройству'}</div>
     </div>
   );
 }
