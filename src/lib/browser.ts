@@ -1,0 +1,103 @@
+import type { SearchEngine } from '../types';
+
+export const SEARCH_ENGINES: Record<SearchEngine, { label: string; shortLabel: string; base: string }> = {
+  yandex: { label: 'Яндекс', shortLabel: 'Я', base: 'https://yandex.ru/search/?text=' },
+  google: { label: 'Google', shortLabel: 'G', base: 'https://www.google.com/search?q=' },
+  duckduckgo: { label: 'DuckDuckGo', shortLabel: 'D', base: 'https://duckduckgo.com/?q=' },
+  brave: { label: 'Brave Search', shortLabel: 'B', base: 'https://search.brave.com/search?q=' },
+};
+
+export const QUICK_LINKS = [
+  { name: 'GitHub', url: 'https://github.com', mark: 'GH', color: '#a8b3cf' },
+  { name: 'YouTube', url: 'https://www.youtube.com', mark: '▶', color: '#ff6b6b' },
+  { name: 'Gmail', url: 'https://mail.google.com', mark: 'M', color: '#f6c85f' },
+  { name: 'Figma', url: 'https://www.figma.com', mark: 'F', color: '#b79cff' },
+  { name: 'Notion', url: 'https://www.notion.so', mark: 'N', color: '#e7e9ee' },
+  { name: 'Wikipedia', url: 'https://ru.wikipedia.org', mark: 'W', color: '#8ed8c6' },
+] as const;
+
+export function makeId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export function isWebUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** Turns either a search phrase or a URL into a safe web address. */
+export function resolveAddress(input: string, engine: SearchEngine = 'yandex'): string | null {
+  const value = input.trim();
+  if (!value) return null;
+
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      return isWebUrl(url.toString()) ? url.toString() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Reject dangerous or non-web protocols, but allow ordinary search phrases
+  // which merely contain a colon (for example, "what: is Rust?").
+  if (/^(about|file|javascript|data|chrome|edge|firefox|view-source|mailto|tel):/i.test(value)) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return null;
+
+  const looksLikeDomain = /^(localhost|(?:\d{1,3}\.){3}\d{1,3}|([a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?(?:[/?#].*)?$/i.test(value);
+  if (looksLikeDomain) {
+    try {
+      const protocol = /^localhost(?::\d+)?/i.test(value) ? 'http' : 'https';
+      const url = new URL(`${protocol}://${value}`);
+      return isWebUrl(url.toString()) ? url.toString() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return `${SEARCH_ENGINES[engine].base}${encodeURIComponent(value)}`;
+}
+
+export function displayUrl(value: string | null): string {
+  if (!value) return '';
+  try {
+    const url = new URL(value);
+    return `${url.hostname}${url.pathname === '/' ? '' : url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return value;
+  }
+}
+
+export function hostname(value: string | null): string {
+  if (!value) return 'Новая вкладка';
+  try {
+    return new URL(value).hostname.replace(/^www\./, '') || value;
+  } catch {
+    return value;
+  }
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+  const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const amount = bytes / 1024 ** index;
+  return `${amount >= 10 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[index]}`;
+}
+
+export function formatTime(timestamp: number): string {
+  const diff = Date.now() - timestamp;
+  if (diff < 60_000) return 'только что';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} мин назад`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} ч назад`;
+  return new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(timestamp);
+}
+
+export function initials(title: string): string {
+  return title.trim().slice(0, 1).toUpperCase() || 'N';
+}

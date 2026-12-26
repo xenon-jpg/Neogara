@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+import { displayUrl, formatBytes, isWebUrl, resolveAddress } from './browser';
+
+describe('resolveAddress', () => {
+  it('keeps complete web URLs', () => {
+    expect(resolveAddress('https://example.com/docs')).toBe('https://example.com/docs');
+  });
+
+  it('adds HTTPS to domains', () => {
+    expect(resolveAddress('github.com')).toBe('https://github.com/');
+    expect(resolveAddress('localhost:3000')).toBe('http://localhost:3000/');
+  });
+
+  it('turns phrases into searches with the selected engine', () => {
+    expect(resolveAddress('как работает rust', 'google')).toBe(`https://www.google.com/search?q=${encodeURIComponent('как работает rust')}`);
+  });
+
+  it('supports local IP addresses and ordinary colon-containing searches', () => {
+    expect(resolveAddress('127.0.0.1:8080')).toBe('https://127.0.0.1:8080/');
+    expect(resolveAddress('what: is Rust?')).toBe(`https://yandex.ru/search/?text=${encodeURIComponent('what: is Rust?')}`);
+  });
+
+  it('rejects empty and unsupported protocol input', () => {
+    expect(resolveAddress('   ')).toBeNull();
+    expect(resolveAddress('file:///etc/passwd')).toBeNull();
+    expect(resolveAddress('javascript:alert(1)')).toBeNull();
+  });
+});
+
+describe('browser helpers', () => {
+  it('only accepts HTTP and HTTPS as web URLs', () => {
+    expect(isWebUrl('https://example.com')).toBe(true);
+    expect(isWebUrl('file:///tmp/test')).toBe(false);
+  });
+
+  it('formats addresses for the toolbar', () => {
+    expect(displayUrl('https://example.com/path?q=1')).toBe('example.com/path?q=1');
+  });
+
+  it('formats byte counts in Russian', () => {
+    expect(formatBytes(1024)).toBe('1.0 КБ');
+    expect(formatBytes(0)).toBe('—');
+  });
+});
