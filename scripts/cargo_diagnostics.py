@@ -25,8 +25,7 @@ def main() -> None:
         elif item.get("reason") == "build-finished" and not item.get("success"):
             messages.append("cargo check failed")
     if not compiler_messages:
-        plain_lines = [line for line in raw.splitlines() if not line.lstrip().startswith("{")]
-        messages = plain_lines[-40:] if plain_lines else [raw[-8000:]]
+        messages = [ANSI.sub("", raw)[-12000:]]
     for message in messages[:40]:
         text = ANSI.sub("", message).strip()
         text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")

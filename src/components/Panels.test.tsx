@@ -51,4 +51,13 @@ describe('SettingsPanel', () => {
     expect(html).toContain('Сбросить настройки');
     expect(html).toContain('Очистить историю и закладки');
   });
+
+  it('does not present Tauri network blocking or incognito cleanup as Electron parity', () => {
+    const privacy = renderToString(<SettingsPanel {...callbacks} settings={settings} desktop nativeKind="tauri" defaultTab="privacy" />);
+    expect(privacy).toContain('Tauri webview не перехватывает external requests');
+    expect(privacy).toContain('Исключения Ghostery доступны только в Electron');
+    const tabs = renderToString(<SettingsPanel {...callbacks} settings={settings} desktop nativeKind="tauri" defaultTab="tabs" />);
+    expect(tabs).toContain('временный профиль');
+    expect(tabs).toContain('зависит от платформы');
+  });
 });
