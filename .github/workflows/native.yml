@@ -2,7 +2,6 @@ name: Native shell
 
 on:
   push:
-    branches: [arena/6898adb0-neogara]
   pull_request:
   workflow_dispatch:
 
@@ -16,9 +15,29 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install frontend dependencies
-        run: ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
+      - name: Install Electron runtime prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libnss3 libatk-bridge2.0-0 libgtk-3-0 libgbm1 libasound2
       - name: Typecheck and test
         run: npm run build && npm test
+      - name: Smoke launch Electron shell
+        run: |
+          set +e
+          timeout 20s xvfb-run -a npm run electron > /tmp/neogara-electron-smoke.log 2>&1
+          status=$?
+          if [ "$status" -eq 124 ]; then
+            echo "Electron shell stayed running for 20 seconds"
+            exit 0
+          fi
+          cat /tmp/neogara-electron-smoke.log
+          if [ "$status" -eq 0 ]; then
+            echo "::error::Electron shell exited before the smoke timeout"
+            exit 1
+          fi
+          tail -20 /tmp/neogara-electron-smoke.log | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/'
+          exit "$status"
 
   rust:
     runs-on: ubuntu-latest
