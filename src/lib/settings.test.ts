@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import { createDefaultSettings, normalizeSettings } from './settings';
+import { DEFAULT_SHORTCUTS } from './shortcuts';
+
+describe('settings normalization', () => {
+  it('keeps valid choices and falls back for malformed persisted values', () => {
+    const settings = normalizeSettings({
+      theme: 'light',
+      searchEngine: 'google',
+      adBlocker: false,
+      adBlockExceptions: ['HTTPS://Example.com/path', 'not a url', 42],
+      saveHistory: false,
+      restoreTabs: false,
+      showBookmarksBar: true,
+      openLinksInNewTab: false,
+      shortcuts: { newTab: 'Cmd+Shift+T' },
+      unknown: 'discard me',
+    });
+
+    expect(settings).toMatchObject({
+      theme: 'light',
+      searchEngine: 'google',
+      adBlocker: false,
+      adBlockExceptions: ['example.com'],
+      saveHistory: false,
+      restoreTabs: false,
+      showBookmarksBar: true,
+      openLinksInNewTab: false,
+    });
+    expect(settings.shortcuts.newTab).toBe('ctrl+shift+t');
+    expect(settings).not.toHaveProperty('unknown');
+
+    const invalid = normalizeSettings({
+      theme: 'sepia',
+      searchEngine: 'unknown',
+      adBlocker: 'false',
+      saveHistory: 'false',
+      restoreTabs: 0,
+      showBookmarksBar: null,
+      openLinksInNewTab: 'yes',
+    });
+    expect(invalid).toEqual(createDefaultSettings());
+  });
+
+  it('rejects modifier-only bindings and resolves duplicate stored bindings', () => {
+    const settings = normalizeSettings({
+      shortcuts: {
+        address: 'ctrl+t',
+        newTab: 'ctrl+t',
+        search: 'ctrl',
+        closeTab: '',
+      },
+    });
+
+    expect(settings.shortcuts.address).toBe('ctrl+t');
+    // The second action cannot keep a duplicate binding. Its default is also
+    // occupied, so it is explicitly disabled rather than silently dead.
+    expect(settings.shortcuts.newTab).toBe('');
+    expect(settings.shortcuts.search).toBe(DEFAULT_SHORTCUTS.search);
+    expect(settings.shortcuts.closeTab).toBe('');
+  });
+});

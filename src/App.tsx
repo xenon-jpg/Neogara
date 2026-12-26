@@ -44,8 +44,9 @@ import {
   makeId,
   resolveAddress,
 } from './lib/browser';
-import { normalizeAdBlockExceptions, normalizeSitePermissions } from './lib/permissions';
-import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, matchesShortcut, normalizeShortcutMap, shortcutLabel } from './lib/shortcuts';
+import { normalizeSitePermissions } from './lib/permissions';
+import { createDefaultSettings, normalizeSettings } from './lib/settings';
+import { SHORTCUT_ACTIONS, matchesShortcut, shortcutLabel } from './lib/shortcuts';
 import { normalizeTabGroups, orderTabs } from './lib/tabs';
 import { TauriWebviewHandle } from './lib/tauriWebview';
 import type {
@@ -67,18 +68,6 @@ import type {
   Tab,
   TabGroup,
 } from './types';
-
-const DEFAULT_SETTINGS: Settings = {
-  theme: 'dark',
-  searchEngine: 'brave',
-  adBlocker: true,
-  adBlockExceptions: [],
-  saveHistory: true,
-  restoreTabs: true,
-  showBookmarksBar: false,
-  openLinksInNewTab: true,
-  shortcuts: { ...DEFAULT_SHORTCUTS },
-};
 
 const WebViewTag = 'webview' as unknown as React.ElementType;
 
@@ -174,16 +163,16 @@ export function loadTabs(restore = true): Tab[] {
 }
 
 export function loadSettings(): Settings {
-  const stored = readStorage<Partial<Settings>>('neogara.settings', {});
-  const storedSettings = stored && typeof stored === 'object' ? stored : {};
-  const settings: Settings = { ...DEFAULT_SETTINGS, ...storedSettings };
+  const stored = readStorage<unknown>('neogara.settings', {});
+  const storedSettings = stored && typeof stored === 'object' && !Array.isArray(stored)
+    ? stored as Record<string, unknown>
+    : {};
+  const settings = normalizeSettings(storedSettings);
   // Settings saved before the ad blocker was introduced may still contain the
   // old Yandex default. Migrate that legacy value once; later choices persist.
-  if (!('adBlocker' in storedSettings) && settings.searchEngine === 'yandex') {
+  if (!Object.prototype.hasOwnProperty.call(storedSettings, 'adBlocker') && storedSettings.searchEngine === 'yandex') {
     settings.searchEngine = 'brave';
   }
-  settings.adBlockExceptions = normalizeAdBlockExceptions(settings.adBlockExceptions);
-  settings.shortcuts = normalizeShortcutMap(storedSettings.shortcuts);
   return settings;
 }
 
@@ -508,7 +497,13 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
   );
 }
 
-function IframeTab({ tab, active, onUpdate }: { tab: Tab; active: boolean; onUpdate: (id: string, patch: Partial<Tab>) => void }) {
+function IframeTab({ tab, active, onUpdate, onVisit }: {
+  tab: Tab;
+  active: boolean;
+  onUpdate: (id: string, patch: Partial<Tab>) => void;
+  onVisit: (url: string, title?: string) => void;
+}) {
+  const loadedStateRef = useRef<{ url: string; reloadToken: number } | null>(null);
   return (
     <iframe
       key={`${tab.id}-${tab.reloadToken}`}
@@ -517,7 +512,17 @@ function IframeTab({ tab, active, onUpdate }: { tab: Tab; active: boolean; onUpd
       title={tab.title}
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
       referrerPolicy="no-referrer"
-      onLoad={() => onUpdate(tab.id, { loading: false })}
+      onLoad={() => {
+        onUpdate(tab.id, { loading: false });
+        const url = tab.url;
+        // An iframe can navigate internally without changing the parent tab's
+        // URL. Only record a newly explicit URL, not every iframe load event.
+        const previous = loadedStateRef.current;
+        if (url && (previous?.url !== url || previous?.reloadToken !== tab.reloadToken)) {
+          loadedStateRef.current = { url, reloadToken: tab.reloadToken };
+          onVisit(url, tab.title);
+        }
+      }}
     />
   );
 }
@@ -912,6 +917,7 @@ export default function App() {
   const clearHistory = useCallback(() => {
     if (!window.confirm('Очистить всю историю? Это действие нельзя отменить.')) return;
     setHistory([]);
+    lastVisitRef.current.clear();
     removeStorage('neogara.history');
     notify('История очищена');
   }, [notify]);
@@ -921,6 +927,7 @@ export default function App() {
     setHistory([]);
     setBookmarks([]);
     setBookmarkFolders([]);
+    lastVisitRef.current.clear();
     removeStorage('neogara.history');
     removeStorage('neogara.bookmarks');
     removeStorage('neogara.bookmarkFolders');
@@ -929,7 +936,7 @@ export default function App() {
 
   const resetSettings = useCallback(() => {
     if (!window.confirm('Сбросить все настройки Neogara? Личные данные останутся без изменений.')) return;
-    setSettings({ ...DEFAULT_SETTINGS, adBlockExceptions: [], shortcuts: { ...DEFAULT_SHORTCUTS } });
+    setSettings(createDefaultSettings());
     notify('Настройки сброшены');
   }, [notify]);
 
@@ -1019,8 +1026,8 @@ export default function App() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
-      if (target?.dataset.shortcutCapture === 'true') return;
-      const shortcuts = settings.shortcuts || DEFAULT_SHORTCUTS;
+      if (target?.dataset?.shortcutCapture === 'true') return;
+      const shortcuts = settings.shortcuts;
       for (const action of SHORTCUT_ACTIONS) {
         if (!matchesShortcut(event, action, shortcuts)) continue;
         event.preventDefault();
@@ -1197,7 +1204,7 @@ export default function App() {
               />
             );
           }
-          return <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId} onUpdate={updateTab} />;
+          return <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId} onUpdate={updateTab} onVisit={recordVisit} />;
         })}
 
         {activeTab?.readingMode && activeTab.url && <ReaderView tab={activeTab} content={readerContent} loading={readerLoading} error={readerError} onClose={toggleReader} onRetry={() => void loadReader()} onOpenExternal={(url) => void openExternal(url)} />}

@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import '@fontsource-variable/manrope';
+import '@fontsource-variable/google-sans';
 import App from './App';
 import { installNativeBridge } from './lib/tauriBridge';
 import './styles.css';
