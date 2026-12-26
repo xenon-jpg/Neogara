@@ -1,11 +1,38 @@
 export type SearchEngine = 'yandex' | 'google' | 'duckduckgo' | 'brave';
-export type Theme = 'dark' | 'light';
-export type Panel = 'history' | 'bookmarks' | 'downloads' | 'settings' | null;
+export type Theme = 'dark' | 'light' | 'system';
+export type Panel = 'history' | 'bookmarks' | 'downloads' | 'permissions' | 'settings' | null;
+
+export type ShortcutAction =
+  | 'address'
+  | 'search'
+  | 'newTab'
+  | 'incognito'
+  | 'closeTab'
+  | 'bookmark'
+  | 'history'
+  | 'settings'
+  | 'tabSearch'
+  | 'nextTab'
+  | 'previousTab'
+  | 'reload'
+  | 'back'
+  | 'forward';
+export type ShortcutMap = Record<ShortcutAction, string>;
+
+export interface TabGroup {
+  id: string;
+  name: string;
+  color: string;
+}
 
 export interface Tab {
   id: string;
   title: string;
   url: string | null;
+  incognito?: boolean;
+  pinned?: boolean;
+  groupId?: string;
+  readingMode?: boolean;
   favicon?: string;
   loading: boolean;
   error?: string;
@@ -21,18 +48,29 @@ export interface HistoryEntry {
   visitedAt: number;
 }
 
+export interface BookmarkFolder {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
 export interface Bookmark {
   id: string;
   title: string;
   url: string;
   createdAt: number;
+  folderId?: string;
 }
+
+export type PermissionChoice = 'ask' | 'allow' | 'deny';
+export type SitePermissionKey = 'camera' | 'microphone' | 'notifications' | 'geolocation';
+export type SitePermissionMap = Record<string, Partial<Record<SitePermissionKey, PermissionChoice>>>;
 
 export interface DownloadEntry {
   id: string;
   url: string;
   filename: string;
-  state: 'progressing' | 'completed' | 'cancelled' | 'interrupted';
+  state: 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
   receivedBytes: number;
   totalBytes: number;
   path?: string;
@@ -42,15 +80,38 @@ export interface DownloadEntry {
 export interface Settings {
   theme: Theme;
   searchEngine: SearchEngine;
+  adBlocker: boolean;
+  adBlockExceptions: string[];
+  saveHistory: boolean;
+  restoreTabs: boolean;
   showBookmarksBar: boolean;
   openLinksInNewTab: boolean;
+  shortcuts: ShortcutMap;
+}
+
+export interface ReaderBlock {
+  type: 'heading' | 'paragraph';
+  text: string;
+}
+
+export interface ReaderContent {
+  title: string;
+  url: string;
+  blocks: ReaderBlock[];
 }
 
 export interface NeogaraDownloadEvent extends DownloadEntry {
-  type: 'started' | 'updated' | 'finished';
+  type: 'started' | 'updated' | 'finished' | 'paused' | 'resumed' | 'cancelled';
+  incognito?: boolean;
 }
 
 export interface NeogaraOpenWindowEvent {
   webContentsId: number;
   url: string;
+}
+
+export interface NeogaraPermissionRequestEvent {
+  id: string;
+  origin: string;
+  permission: string;
 }

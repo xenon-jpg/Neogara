@@ -1,20 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Bookmark as BookmarkIcon,
   Check,
   Download,
   ExternalLink,
+  EyeOff,
   Globe2,
   History,
-  Home,
   Lock,
   Minus,
+  Pin,
   Plus,
   RotateCw,
   Search,
   Settings as SettingsIcon,
+  ShieldCheck,
   Square,
   Star,
   X,
@@ -23,30 +26,54 @@ import {
 } from 'lucide-react';
 import StartPage from './components/StartPage';
 import { BookmarksPanel, DownloadsPanel, HistoryPanel, SettingsPanel } from './components/Panels';
+import PermissionsPanel from './components/PermissionsPanel';
+import ReaderView from './components/ReaderView';
+import TabContextMenu from './components/TabContextMenu';
+import TabSearch from './components/TabSearch';
 import {
-  displayUrl,
+  mergeBookmarkImport,
+  normalizeBookmarkFolders,
+  normalizeBookmarks,
+  parseBookmarkImport,
+  serializeBookmarks,
+  serializeBookmarksHtml,
+} from './lib/bookmarks';
+import {
   hostname,
-  initials,
   isWebUrl,
   makeId,
   resolveAddress,
 } from './lib/browser';
+import { normalizeAdBlockExceptions, normalizeSitePermissions } from './lib/permissions';
+import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, matchesShortcut, normalizeShortcutMap, shortcutLabel } from './lib/shortcuts';
+import { normalizeTabGroups, orderTabs } from './lib/tabs';
 import type {
   Bookmark,
+  BookmarkFolder,
   DownloadEntry,
   HistoryEntry,
   NeogaraDownloadEvent,
   NeogaraOpenWindowEvent,
   Panel,
+  PermissionChoice,
+  ReaderContent,
   Settings,
+  SitePermissionKey,
+  SitePermissionMap,
   Tab,
+  TabGroup,
 } from './types';
 
 const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
-  searchEngine: 'yandex',
+  searchEngine: 'brave',
+  adBlocker: true,
+  adBlockExceptions: [],
+  saveHistory: true,
+  restoreTabs: true,
   showBookmarksBar: false,
   openLinksInNewTab: true,
+  shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 const WebViewTag = 'webview' as unknown as React.ElementType;
@@ -74,11 +101,14 @@ interface WebViewEvent extends Event {
   isMainFrame?: boolean;
 }
 
-function createTab(url: string | null = null): Tab {
+export function createTab(url: string | null = null, incognito = false, options: { pinned?: boolean; groupId?: string } = {}): Tab {
   return {
     id: makeId(),
-    title: url ? hostname(url) : 'Новая вкладка',
+    title: url ? hostname(url) : '',
     url,
+    ...(incognito ? { incognito: true } : {}),
+    ...(options.pinned ? { pinned: true } : {}),
+    ...(options.groupId ? { groupId: options.groupId } : {}),
     loading: Boolean(url),
     canGoBack: false,
     canGoForward: false,
@@ -111,17 +141,28 @@ function removeStorage(key: string): void {
   }
 }
 
-function loadTabs(): Tab[] {
+export function loadTabs(restore = true): Tab[] {
+  if (!restore) return [createTab()];
   const saved = readStorage<Tab[]>('neogara.tabs', []);
   if (!Array.isArray(saved) || saved.length === 0) return [createTab()];
   const restored = saved
-    .filter((tab) => tab && typeof tab.id === 'string' && (tab.url === null || isWebUrl(tab.url)))
-    .map((tab) => ({ ...createTab(tab.url), ...tab, loading: Boolean(tab.url), error: undefined, reloadToken: 0 }));
+    .filter((tab) => tab && typeof tab.id === 'string' && !tab.incognito && (tab.url === null || isWebUrl(tab.url)))
+    .map((tab) => ({ ...createTab(tab.url), ...tab, title: tab.url ? tab.title : '', loading: Boolean(tab.url), error: undefined, reloadToken: 0, readingMode: false }));
   return restored.length ? restored : [createTab()];
 }
 
-function loadSettings(): Settings {
-  return { ...DEFAULT_SETTINGS, ...readStorage<Partial<Settings>>('neogara.settings', {}) };
+export function loadSettings(): Settings {
+  const stored = readStorage<Partial<Settings>>('neogara.settings', {});
+  const storedSettings = stored && typeof stored === 'object' ? stored : {};
+  const settings: Settings = { ...DEFAULT_SETTINGS, ...storedSettings };
+  // Settings saved before the ad blocker was introduced may still contain the
+  // old Yandex default. Migrate that legacy value once; later choices persist.
+  if (!('adBlocker' in storedSettings) && settings.searchEngine === 'yandex') {
+    settings.searchEngine = 'brave';
+  }
+  settings.adBlockExceptions = normalizeAdBlockExceptions(settings.adBlockExceptions);
+  settings.shortcuts = normalizeShortcutMap(storedSettings.shortcuts);
+  return settings;
 }
 
 function IconButton({
@@ -148,7 +189,15 @@ function IconButton({
 
 function Favicon({ tab }: { tab: Tab }) {
   if (tab.favicon) return <img className="tab-favicon" src={tab.favicon} alt="" />;
-  return <span className="tab-favicon tab-favicon-fallback">{initials(tab.title)}</span>;
+  return (
+    <span className="tab-favicon tab-favicon-fallback" aria-hidden="true">
+      <svg viewBox="0 0 20 20" fill="none">
+        <path d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5Z" stroke="#f5f5f7" strokeWidth="1.4" />
+        <circle cx="10" cy="10" r="2.8" fill="#aaaab3" />
+        <circle cx="10" cy="10" r="1.5" fill="#ff3535" />
+      </svg>
+    </span>
+  );
 }
 
 interface WebviewTabProps {
@@ -156,8 +205,8 @@ interface WebviewTabProps {
   active: boolean;
   register: (id: string, element: WebViewElement | null) => void;
   onUpdate: (id: string, patch: Partial<Tab>) => void;
-  onVisit: (url: string, title?: string) => void;
-  onNewTab: (url: string) => void;
+  onVisit: (url: string, title?: string, incognito?: boolean) => void;
+  onNewTab: (url: string, incognito?: boolean) => void;
   onNavigate: (url: string) => void;
   openInNewTab: boolean;
 }
@@ -189,7 +238,7 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
 
     const openWindow = (url: string) => {
       if (!isWebUrl(url)) return;
-      if (handlers.current.openInNewTab) handlers.current.onNewTab(url);
+      if (handlers.current.openInNewTab) handlers.current.onNewTab(url, Boolean(tab.incognito));
       else handlers.current.onNavigate(url);
     };
     const openWindowEvent = (event: NeogaraOpenWindowEvent) => {
@@ -213,7 +262,7 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
         canGoBack: element.canGoBack(),
         canGoForward: element.canGoForward(),
       });
-      if (webUrl) handlers.current.onVisit(url, title || hostname(url));
+      if (webUrl) handlers.current.onVisit(url, title || hostname(url), tab.incognito);
     };
     const started = () => handlers.current.onUpdate(tab.id, { loading: true, error: undefined });
     const stopped = () => {
@@ -226,8 +275,8 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
     const navigated = (event: Event) => {
       const url = (event as WebViewEvent).url || element.getURL();
       if (!isWebUrl(url)) return;
-      handlers.current.onUpdate(tab.id, { url, title: hostname(url), loading: true, error: undefined });
-      handlers.current.onVisit(url, hostname(url));
+      handlers.current.onUpdate(tab.id, { url, title: hostname(url), loading: true, error: undefined, readingMode: false });
+      handlers.current.onVisit(url, hostname(url), tab.incognito);
     };
     const inPageNavigated = (event: Event) => {
       const url = (event as WebViewEvent).url || element.getURL();
@@ -265,14 +314,14 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
       element.removeEventListener('page-favicon-updated', favicon);
       register(tab.id, null);
     };
-  }, [tab.id, register]);
+  }, [tab.id, tab.incognito, register]);
 
   return (
     <WebViewTag
       ref={ref}
       className={`page-frame webview-frame ${active ? 'is-active' : ''}`}
       src={tab.url}
-      partition="persist:neogara"
+      partition={tab.incognito ? 'neogara-incognito' : 'persist:neogara'}
       webpreferences="contextIsolation=yes, sandbox=yes, javascript=yes"
       aria-label={tab.title}
     />
@@ -294,22 +343,36 @@ function IframeTab({ tab, active, onUpdate }: { tab: Tab; active: boolean; onUpd
 }
 
 export default function App() {
-  const [tabs, setTabs] = useState<Tab[]>(loadTabs);
-  const [activeTabId, setActiveTabId] = useState(() => tabs[0]?.id || '');
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [tabs, setTabs] = useState<Tab[]>(() => loadTabs(settings.restoreTabs));
+  const [activeTabId, setActiveTabId] = useState(() => orderTabs(tabs)[0]?.id || '');
   const [address, setAddress] = useState('');
   const [addressFocused, setAddressFocused] = useState(false);
-  const [settings, setSettings] = useState<Settings>(loadSettings);
   const [history, setHistory] = useState<HistoryEntry[]>(() => readStorage('neogara.history', []));
-  const [bookmarks, setBookmarks] = useState<Bookmark[]>(() => readStorage('neogara.bookmarks', []));
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>(() => normalizeBookmarks(readStorage('neogara.bookmarks', [])));
+  const [bookmarkFolders, setBookmarkFolders] = useState<BookmarkFolder[]>(() => normalizeBookmarkFolders(readStorage('neogara.bookmarkFolders', [])));
+  const [tabGroups, setTabGroups] = useState<TabGroup[]>(() => normalizeTabGroups(readStorage('neogara.tabGroups', [])));
+  const [sitePermissions, setSitePermissions] = useState<SitePermissionMap>(() => normalizeSitePermissions(readStorage('neogara.permissions', {})));
   const [downloads, setDownloads] = useState<DownloadEntry[]>([]);
   const [panel, setPanel] = useState<Panel>(null);
+  const [tabSearchOpen, setTabSearchOpen] = useState(false);
+  const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const [groupFilter, setGroupFilter] = useState<string | null>(null);
+  const [readerContent, setReaderContent] = useState<ReaderContent | null>(null);
+  const [readerLoading, setReaderLoading] = useState(false);
+  const [readerError, setReaderError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const webviewRefs = useRef(new Map<string, WebViewElement>());
   const addressRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastVisitRef = useRef(new Map<string, number>());
+  const readerRequestRef = useRef(0);
+  const promptedPermissionsRef = useRef(new Set<string>());
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) || tabs[0];
+  const orderedTabs = orderTabs(tabs);
+  const visibleTabs = groupFilter ? orderedTabs.filter((tab) => tab.groupId === groupFilter) : orderedTabs;
+  const tabMenuTab = tabMenu ? tabs.find((tab) => tab.id === tabMenu.tabId) : undefined;
   const isBookmarked = Boolean(activeTab?.url && bookmarks.some((bookmark) => bookmark.url === activeTab.url));
 
   const notify = useCallback((message: string) => {
@@ -327,8 +390,8 @@ export default function App() {
     else webviewRefs.current.delete(id);
   }, []);
 
-  const recordVisit = useCallback((url: string, title?: string) => {
-    if (!isWebUrl(url)) return;
+  const recordVisit = useCallback((url: string, title?: string, incognito = false) => {
+    if (incognito || !settings.saveHistory || !isWebUrl(url)) return;
     const now = Date.now();
     const previous = lastVisitRef.current.get(url) || 0;
     if (now - previous < 1800) return;
@@ -337,19 +400,89 @@ export default function App() {
       const entry: HistoryEntry = { id: makeId(), title: title || hostname(url), url, visitedAt: now };
       return [entry, ...current.filter((item) => item.url !== url)].slice(0, 200);
     });
-  }, []);
+  }, [settings.saveHistory]);
 
-  const openNewTab = useCallback((url: string | null = null) => {
-    const tab = createTab(url);
+  const openNewTab = useCallback((url: string | null = null, incognito = activeTab?.incognito ?? false, options: { pinned?: boolean; groupId?: string } = {}) => {
+    const tab = createTab(url, incognito, { ...options, ...(!incognito && groupFilter ? { groupId: groupFilter } : {}) });
     setTabs((current) => [...current, tab]);
     setActiveTabId(tab.id);
     setAddress(url || '');
     setPanel(null);
-    if (url) recordVisit(url, hostname(url));
-  }, [recordVisit]);
+    setTabSearchOpen(false);
+    setTabMenu(null);
+    readerRequestRef.current += 1;
+    setReaderContent(null);
+    setReaderError(null);
+    setReaderLoading(false);
+    if (url) recordVisit(url, hostname(url), incognito);
+  }, [activeTab?.incognito, groupFilter, recordVisit]);
+
+  const openIncognitoTab = useCallback(() => {
+    if (!isDesktop) {
+      notify('Инкогнито доступно в desktop-версии');
+      return;
+    }
+    openNewTab(null, true);
+  }, [notify, openNewTab]);
+
+  const changeGroupFilter = useCallback((value: string) => {
+    const next = value || null;
+    setGroupFilter(next);
+    if (next) {
+      const first = orderTabs(tabs).find((tab) => tab.groupId === next);
+      if (first) setActiveTabId(first.id);
+    }
+  }, [tabs]);
+
+  const togglePinTab = useCallback((id: string) => {
+    const tab = tabs.find((item) => item.id === id);
+    if (tab?.incognito) {
+      notify('Закрепление недоступно в инкогнито');
+      return;
+    }
+    setTabs((current) => current.map((item) => item.id === id ? { ...item, pinned: !item.pinned } : item));
+  }, [notify, tabs]);
+
+  const assignTabGroup = useCallback((id: string, groupId?: string) => {
+    const tab = tabs.find((item) => item.id === id);
+    if (tab?.incognito) {
+      notify('Группы недоступны в инкогнито');
+      return;
+    }
+    if (groupId && !tabGroups.some((group) => group.id === groupId)) return;
+    setTabs((current) => current.map((item) => item.id === id ? { ...item, groupId } : item));
+    setGroupFilter(null);
+  }, [notify, tabGroups, tabs]);
+
+  const createTabGroup = useCallback((name: string, color: string) => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    const group: TabGroup = { id: makeId(), name: cleanName, color };
+    const tabId = tabMenu?.tabId || activeTabId;
+    setTabGroups((current) => [...current, group]);
+    setTabs((current) => current.map((tab) => tab.id === tabId ? { ...tab, groupId: group.id } : tab));
+    setGroupFilter(null);
+    notify(`Группа «${cleanName}» создана`);
+  }, [activeTabId, notify, tabMenu?.tabId]);
+
+  const renameTabGroup = useCallback((id: string, name: string) => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    setTabGroups((current) => current.map((group) => group.id === id ? { ...group, name: cleanName } : group));
+  }, []);
+
+  const deleteTabGroup = useCallback((id: string) => {
+    const group = tabGroups.find((item) => item.id === id);
+    if (!group || !window.confirm(`Удалить группу «${group.name}»? Вкладки останутся без группы.`)) return;
+    setTabGroups((current) => current.filter((item) => item.id !== id));
+    setTabs((current) => current.map((tab) => tab.groupId === id ? { ...tab, groupId: undefined } : tab));
+    if (groupFilter === id) setGroupFilter(null);
+    notify('Группа удалена');
+  }, [groupFilter, notify, tabGroups]);
 
   const navigate = useCallback((value: string, targetId?: string) => {
     const id = targetId || activeTabId;
+    const targetTab = tabs.find((tab) => tab.id === id);
     const resolved = resolveAddress(value, settings.searchEngine);
     if (!resolved) {
       if (value.trim()) notify('Не удалось распознать адрес. Попробуй другой формат.');
@@ -364,16 +497,25 @@ export default function App() {
       canGoBack: false,
       canGoForward: false,
       reloadToken: tab.reloadToken + 1,
+      readingMode: false,
     } : tab));
     setActiveTabId(id);
     setAddress(resolved);
     setPanel(null);
-    recordVisit(resolved, hostname(resolved));
-  }, [activeTabId, notify, recordVisit, settings.searchEngine]);
+    readerRequestRef.current += 1;
+    setReaderContent(null);
+    setReaderError(null);
+    setReaderLoading(false);
+    recordVisit(resolved, hostname(resolved), targetTab?.incognito);
+  }, [activeTabId, notify, recordVisit, settings.searchEngine, tabs]);
 
   const closeTab = useCallback((id: string) => {
     const index = tabs.findIndex((tab) => tab.id === id);
+    const closedTab = tabs.find((tab) => tab.id === id);
     const remaining = tabs.filter((tab) => tab.id !== id);
+    const hadIncognito = closedTab?.incognito === true;
+    const hasIncognito = remaining.some((tab) => tab.incognito);
+    if (groupFilter && !remaining.some((tab) => tab.groupId === groupFilter)) setGroupFilter(null);
     if (remaining.length === 0) {
       const tab = createTab();
       setTabs([tab]);
@@ -383,7 +525,17 @@ export default function App() {
       if (id === activeTabId) setActiveTabId(remaining[Math.max(0, index - 1)].id);
     }
     webviewRefs.current.delete(id);
-  }, [activeTabId, tabs]);
+    setTabMenu((current) => current?.tabId === id ? null : current);
+    if (id === activeTabId) {
+      readerRequestRef.current += 1;
+      setReaderContent(null);
+      setReaderError(null);
+      setReaderLoading(false);
+    }
+    if (hadIncognito && !hasIncognito && window.neogara?.clearIncognito) {
+      void window.neogara.clearIncognito().catch(() => {});
+    }
+  }, [activeTabId, groupFilter, tabs]);
 
   const goBack = useCallback(() => {
     const view = webviewRefs.current.get(activeTabId);
@@ -405,12 +557,20 @@ export default function App() {
   }, [activeTab, activeTabId, updateTab]);
 
   const goHome = useCallback(() => {
-    updateTab(activeTabId, { url: null, title: 'Новая вкладка', loading: false, error: undefined, canGoBack: false, canGoForward: false, favicon: undefined });
+    updateTab(activeTabId, { url: null, title: '', loading: false, error: undefined, canGoBack: false, canGoForward: false, favicon: undefined, readingMode: false });
     setAddress('');
     setPanel(null);
+    readerRequestRef.current += 1;
+    setReaderContent(null);
+    setReaderError(null);
+    setReaderLoading(false);
   }, [activeTabId, updateTab]);
 
   const toggleBookmark = useCallback(() => {
+    if (activeTab?.incognito) {
+      notify('В инкогнито закладки не сохраняются');
+      return;
+    }
     if (!activeTab?.url) {
       notify('Сначала открой страницу, которую хочешь сохранить');
       return;
@@ -424,6 +584,133 @@ export default function App() {
       notify('Страница добавлена в закладки');
     }
   }, [activeTab, bookmarks, notify]);
+
+  const importBookmarks = useCallback(async (file: File) => {
+    try {
+      const imported = parseBookmarkImport(await file.text());
+      const result = mergeBookmarkImport(bookmarks, bookmarkFolders, imported);
+      setBookmarks(result.bookmarks);
+      setBookmarkFolders(result.folders);
+      notify(result.added ? `Импортировано закладок: ${result.added}` : 'Новых закладок не найдено');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Не удалось импортировать закладки');
+    }
+  }, [bookmarkFolders, bookmarks, notify]);
+
+  const exportBookmarks = useCallback(async (format: 'json' | 'html') => {
+    const content = format === 'json' ? serializeBookmarks(bookmarks, bookmarkFolders) : serializeBookmarksHtml(bookmarks, bookmarkFolders);
+    const filename = `neogara-bookmarks.${format}`;
+    try {
+      if (window.neogara?.saveTextFile) {
+        const saved = await window.neogara.saveTextFile(filename, content);
+        if (!saved) return;
+      } else {
+        const blob = new Blob([content], { type: format === 'json' ? 'application/json' : 'text/html' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      notify('Закладки экспортированы');
+    } catch {
+      notify('Не удалось экспортировать закладки');
+    }
+  }, [bookmarkFolders, bookmarks, notify]);
+
+  const createBookmarkFolder = useCallback((name: string) => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    setBookmarkFolders((current) => [...current, { id: makeId(), name: cleanName, createdAt: Date.now() }]);
+    notify(`Папка «${cleanName}» создана`);
+  }, [notify]);
+
+  const updateBookmarkFolder = useCallback((id: string, name: string) => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    setBookmarkFolders((current) => current.map((folder) => folder.id === id ? { ...folder, name: cleanName } : folder));
+  }, []);
+
+  const deleteBookmarkFolder = useCallback((id: string) => {
+    const folder = bookmarkFolders.find((item) => item.id === id);
+    if (!folder || !window.confirm(`Удалить папку «${folder.name}»? Закладки останутся без папки.`)) return;
+    setBookmarkFolders((current) => current.filter((item) => item.id !== id));
+    setBookmarks((current) => current.map((bookmark) => {
+      if (bookmark.folderId !== id) return bookmark;
+      const next = { ...bookmark };
+      delete next.folderId;
+      return next;
+    }));
+    notify('Папка удалена');
+  }, [bookmarkFolders, notify]);
+
+  const moveBookmark = useCallback((id: string, folderId?: string) => {
+    setBookmarks((current) => current.map((bookmark) => bookmark.id === id ? { ...bookmark, folderId } : bookmark));
+  }, []);
+
+  const controlDownload = useCallback((id: string, action: 'pause' | 'resume' | 'cancel') => {
+    if (!isDesktop || !window.neogara?.controlDownload) {
+      notify('Управление загрузками доступно в desktop-версии');
+      return;
+    }
+    void window.neogara.controlDownload(id, action).then((handled) => {
+      if (!handled) notify('Загрузка уже завершена или недоступна');
+    }).catch(() => notify('Не удалось изменить загрузку'));
+  }, [notify]);
+
+  const removeDownload = useCallback((id: string) => {
+    setDownloads((current) => current.filter((download) => download.id !== id));
+  }, []);
+
+  const updateSitePermission = useCallback((site: string, key: SitePermissionKey, choice: PermissionChoice) => {
+    setSitePermissions((current) => ({ ...current, [site]: { ...current[site], [key]: choice } }));
+  }, []);
+
+  const removeSitePermissions = useCallback((site: string) => {
+    setSitePermissions((current) => {
+      const next = { ...current };
+      delete next[site];
+      return next;
+    });
+  }, []);
+
+  const openPermissions = useCallback(() => setPanel('permissions'), []);
+
+  const loadReader = useCallback(async () => {
+    const view = webviewRefs.current.get(activeTabId);
+    if (!isDesktop || !activeTab?.url || !view || !window.neogara?.getReaderContent) {
+      notify('Режим чтения доступен в desktop-версии');
+      return;
+    }
+    const request = ++readerRequestRef.current;
+    setReaderContent(null);
+    setReaderError(null);
+    setReaderLoading(true);
+    updateTab(activeTabId, { readingMode: true });
+    try {
+      const content = await window.neogara.getReaderContent(view.getWebContentsId());
+      if (request === readerRequestRef.current) setReaderContent(content);
+    } catch (error) {
+      if (request === readerRequestRef.current) setReaderError(error instanceof Error ? error.message : 'Не удалось прочитать статью');
+    } finally {
+      if (request === readerRequestRef.current) setReaderLoading(false);
+    }
+  }, [activeTab, activeTabId, notify, updateTab]);
+
+  const toggleReader = useCallback(() => {
+    if (activeTab?.readingMode) {
+      readerRequestRef.current += 1;
+      updateTab(activeTabId, { readingMode: false });
+      setReaderContent(null);
+      setReaderError(null);
+      setReaderLoading(false);
+      return;
+    }
+    void loadReader();
+  }, [activeTab?.readingMode, activeTabId, loadReader, updateTab]);
 
   const openExternal = useCallback(async (url: string) => {
     if (!isWebUrl(url)) return;
@@ -447,18 +734,70 @@ export default function App() {
     if (!window.confirm('Очистить историю и все закладки? Это действие нельзя отменить.')) return;
     setHistory([]);
     setBookmarks([]);
+    setBookmarkFolders([]);
     removeStorage('neogara.history');
     removeStorage('neogara.bookmarks');
-    notify('История и закладки очищены');
+    removeStorage('neogara.bookmarkFolders');
+    notify('История, закладки и папки очищены');
   }, [notify]);
 
-  useEffect(() => writeStorage('neogara.tabs', tabs), [tabs]);
+  const resetSettings = useCallback(() => {
+    if (!window.confirm('Сбросить все настройки Neogara? Личные данные останутся без изменений.')) return;
+    setSettings({ ...DEFAULT_SETTINGS, adBlockExceptions: [], shortcuts: { ...DEFAULT_SHORTCUTS } });
+    notify('Настройки сброшены');
+  }, [notify]);
+
+  useEffect(() => {
+    if (settings.restoreTabs) writeStorage('neogara.tabs', tabs.filter((tab) => !tab.incognito));
+  }, [tabs, settings.restoreTabs]);
   useEffect(() => writeStorage('neogara.history', history), [history]);
   useEffect(() => writeStorage('neogara.bookmarks', bookmarks), [bookmarks]);
+  useEffect(() => writeStorage('neogara.bookmarkFolders', bookmarkFolders), [bookmarkFolders]);
+  useEffect(() => writeStorage('neogara.tabGroups', tabGroups), [tabGroups]);
+  useEffect(() => {
+    writeStorage('neogara.permissions', sitePermissions);
+    if (!window.neogara?.setSitePermissions) return;
+    void window.neogara.setSitePermissions(sitePermissions).catch(() => {
+      notify('Не удалось сохранить разрешения сайтов');
+    });
+  }, [notify, sitePermissions]);
   useEffect(() => {
     writeStorage('neogara.settings', settings);
-    document.documentElement.dataset.theme = settings.theme;
   }, [settings]);
+  useEffect(() => {
+    const media = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
+    const applyTheme = () => {
+      const theme = settings.theme === 'system'
+        ? (media?.matches ? 'dark' : 'light')
+        : settings.theme;
+      document.documentElement.dataset.theme = theme;
+    };
+    applyTheme();
+    if (settings.theme !== 'system' || !media) return;
+    if (typeof media.addEventListener === 'function') {
+      media.addEventListener('change', applyTheme);
+      return () => media.removeEventListener('change', applyTheme);
+    }
+    media.addListener(applyTheme);
+    return () => media.removeListener(applyTheme);
+  }, [settings.theme]);
+  useEffect(() => {
+    if (!window.neogara?.setAdBlocker) return;
+    void window.neogara.setAdBlocker(settings.adBlocker).catch(() => {
+      notify('Не удалось изменить блокировщик рекламы');
+    });
+  }, [notify, settings.adBlocker]);
+  useEffect(() => {
+    if (!window.neogara?.setAdBlockExceptions) return;
+    void window.neogara.setAdBlockExceptions(settings.adBlockExceptions).catch(() => {
+      notify('Не удалось сохранить исключения блокировщика');
+    });
+  }, [notify, settings.adBlockExceptions]);
+  useEffect(() => {
+    if (groupFilter && !tabGroups.some((group) => group.id === groupFilter)) setGroupFilter(null);
+  }, [groupFilter, tabGroups]);
   useEffect(() => {
     setAddress(activeTab?.url || '');
     setAddressFocused(false);
@@ -466,99 +805,122 @@ export default function App() {
   useEffect(() => {
     if (!window.neogara?.onDownload) return;
     return window.neogara.onDownload((event: NeogaraDownloadEvent) => {
-      const { type: _type, ...entry } = event;
+      const { type: _type, incognito, ...entry } = event;
+      if (incognito) return;
       setDownloads((current) => {
         const exists = current.some((item) => item.id === entry.id);
         return exists ? current.map((item) => item.id === entry.id ? entry : item) : [entry, ...current];
       });
     });
   }, []);
+  useEffect(() => {
+    if (!window.neogara?.onPermissionRequest) return;
+    const removeListener = window.neogara.onPermissionRequest((event) => {
+      if (promptedPermissionsRef.current.has(event.id)) return;
+      promptedPermissionsRef.current.add(event.id);
+      const labels: Record<string, string> = { camera: 'камеру', microphone: 'микрофон', notifications: 'уведомления', geolocation: 'геолокацию', media: 'камеру и микрофон' };
+      const allowed = window.confirm(`Разрешить ${labels[event.permission] || event.permission} для ${event.origin}?`);
+      const response = window.neogara?.respondToPermission?.(event.id, allowed);
+      void Promise.resolve(response).catch(() => notify('Не удалось ответить на запрос разрешения')).finally(() => promptedPermissionsRef.current.delete(event.id));
+    });
+    if (window.neogara.permissionsReady) void window.neogara.permissionsReady().catch(() => {});
+    return removeListener;
+  }, [notify]);
   useEffect(() => () => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
   }, []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      const key = event.key.toLowerCase();
-      const command = event.ctrlKey || event.metaKey;
-      if (command && (key === 'l' || key === 'k')) {
+      const target = event.target as HTMLElement | null;
+      if (target?.dataset.shortcutCapture === 'true') return;
+      const shortcuts = settings.shortcuts || DEFAULT_SHORTCUTS;
+      for (const action of SHORTCUT_ACTIONS) {
+        if (!matchesShortcut(event, action, shortcuts)) continue;
         event.preventDefault();
-        addressRef.current?.focus();
-        addressRef.current?.select();
-      } else if (command && key === 't') {
-        event.preventDefault();
-        openNewTab();
-      } else if (command && key === 'w') {
-        event.preventDefault();
-        if (activeTabId) closeTab(activeTabId);
-      } else if (command && key === 'd') {
-        event.preventDefault();
-        toggleBookmark();
-      } else if (command && key === 'h') {
-        event.preventDefault();
-        setPanel('history');
-      } else if (command && key === ',') {
-        event.preventDefault();
-        setPanel('settings');
-      } else if (command && key === 'tab') {
-        event.preventDefault();
-        const index = tabs.findIndex((tab) => tab.id === activeTabId);
-        const direction = event.shiftKey ? -1 : 1;
-        const next = (index + direction + tabs.length) % tabs.length;
-        setActiveTabId(tabs[next].id);
-      } else if (event.key === 'F5') {
-        event.preventDefault();
-        reload();
-      } else if (event.altKey && event.key === 'ArrowLeft') {
-        event.preventDefault();
-        goBack();
-      } else if (event.altKey && event.key === 'ArrowRight') {
-        event.preventDefault();
-        goForward();
-      } else if (event.key === 'Escape') {
+        switch (action) {
+          case 'address':
+          case 'search':
+            addressRef.current?.focus();
+            addressRef.current?.select();
+            break;
+          case 'newTab': openNewTab(); break;
+          case 'incognito': openIncognitoTab(); break;
+          case 'closeTab': if (activeTabId) closeTab(activeTabId); break;
+          case 'bookmark': toggleBookmark(); break;
+          case 'history': setPanel('history'); break;
+          case 'settings': setPanel('settings'); break;
+          case 'tabSearch':
+            setTabSearchOpen(true);
+            setPanel(null);
+            setTabMenu(null);
+            break;
+          case 'nextTab':
+          case 'previousTab': {
+            const navigationTabs = orderTabs(tabs);
+            if (!navigationTabs.length) break;
+            const index = navigationTabs.findIndex((tab) => tab.id === activeTabId);
+            const direction = action === 'nextTab' ? 1 : -1;
+            const next = (index + direction + navigationTabs.length) % navigationTabs.length;
+            setActiveTabId(navigationTabs[next].id);
+            break;
+          }
+          case 'reload': reload(); break;
+          case 'back': goBack(); break;
+          case 'forward': goForward(); break;
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
         setPanel(null);
+        setTabSearchOpen(false);
+        setTabMenu(null);
         setAddressFocused(false);
         addressRef.current?.blur();
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTabId, closeTab, goBack, goForward, openNewTab, reload, tabs, toggleBookmark]);
-
-  const suggestions = useMemo(() => {
-    const query = address.trim().toLowerCase();
-    const source = [
-      ...bookmarks.map((bookmark) => ({ title: bookmark.title, url: bookmark.url, type: 'bookmark' as const })),
-      ...history.map((entry) => ({ title: entry.title, url: entry.url, type: 'history' as const })),
-    ];
-    const unique = source.filter((item, index) => source.findIndex((candidate) => candidate.url === item.url) === index);
-    return unique.filter((item) => !query || `${item.title} ${item.url}`.toLowerCase().includes(query)).slice(0, 5);
-  }, [address, bookmarks, history]);
-
-  const resolvedAddress = resolveAddress(address, settings.searchEngine);
+  }, [activeTabId, closeTab, goBack, goForward, openIncognitoTab, openNewTab, reload, settings.shortcuts, tabs, toggleBookmark]);
 
   return (
     <div className="browser-shell">
       <header className="chrome">
         <div className="tabstrip">
           <div className="tabs" role="tablist" aria-label="Вкладки">
-            {tabs.map((tab) => (
-              <div
-                key={tab.id}
-                className={`browser-tab ${tab.id === activeTabId ? 'active' : ''}`}
-                role="tab"
-                aria-selected={tab.id === activeTabId}
-                onClick={() => setActiveTabId(tab.id)}
-                onAuxClick={(event) => { if (event.button === 1) closeTab(tab.id); }}
-              >
-                <Favicon tab={tab} />
-                <span className="tab-title">{tab.title || 'Новая вкладка'}</span>
-                {tab.loading && <span className="tab-loading" />}
-                <button className="tab-close" onClick={(event) => { event.stopPropagation(); closeTab(tab.id); }} title="Закрыть вкладку" aria-label="Закрыть вкладку"><X size={13} /></button>
-              </div>
-            ))}
+            {visibleTabs.map((tab) => {
+              const group = tabGroups.find((item) => item.id === tab.groupId);
+              return (
+                <div
+                  key={tab.id}
+                  className={`browser-tab ${tab.id === activeTabId ? 'active' : ''} ${tab.incognito ? 'incognito' : ''} ${tab.pinned ? 'pinned' : ''}`}
+                  role="tab"
+                  aria-selected={tab.id === activeTabId}
+                  onClick={() => setActiveTabId(tab.id)}
+                  onAuxClick={(event) => { if (event.button === 1) closeTab(tab.id); }}
+                  onContextMenu={(event) => { event.preventDefault(); setTabMenu({ tabId: tab.id, x: event.clientX, y: event.clientY }); }}
+                >
+                  <Favicon tab={tab} />
+                  {tab.pinned && <Pin className="tab-pin-icon" size={11} />}
+                  {group && <span className="tab-group-indicator" style={{ background: group.color }} title={group.name} />}
+                  {tab.incognito && <span className="tab-incognito-icon" title="Инкогнито"><EyeOff size={12} /></span>}
+                  <span className="tab-title">{tab.title}</span>
+                  {tab.loading && <span className="tab-loading" />}
+                  <button className="tab-close" onClick={(event) => { event.stopPropagation(); closeTab(tab.id); }} title="Закрыть вкладку" aria-label="Закрыть вкладку"><X size={13} /></button>
+                </div>
+              );
+            })}
           </div>
-          <button className="new-tab-button no-drag" onClick={() => openNewTab()} title="Новая вкладка (Ctrl+T)" aria-label="Новая вкладка"><Plus size={17} /></button>
+          {tabGroups.length > 0 && <select className="tab-group-filter no-drag" value={groupFilter || 'all'} onChange={(event) => changeGroupFilter(event.target.value)} aria-label="Фильтр групп вкладок"><option value="all">Все группы</option>{tabGroups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}</select>}
+          <button className="new-tab-button no-drag" onClick={() => openNewTab()} title={`Новая вкладка (${shortcutLabel(settings.shortcuts.newTab)})`} aria-label="Новая вкладка"><Plus size={17} /></button>
+          <button className="new-tab-button no-drag" onClick={() => { setTabSearchOpen(true); setPanel(null); }} title={`Поиск по вкладкам (${shortcutLabel(settings.shortcuts.tabSearch)})`} aria-label="Поиск по вкладкам"><Search size={16} /></button>
+          <button
+            className={`new-tab-button incognito-button no-drag ${activeTab?.incognito ? 'active' : ''}`}
+            onClick={openIncognitoTab}
+            disabled={!isDesktop}
+            title={isDesktop ? `Новая инкогнито-вкладка (${shortcutLabel(settings.shortcuts.incognito)})` : 'Инкогнито доступно в desktop-версии'}
+            aria-label="Новая инкогнито-вкладка"
+          ><EyeOff size={16} /></button>
           <div className="window-controls no-drag">
             <button onClick={() => window.neogara?.minimize()} title="Свернуть" aria-label="Свернуть"><Minus size={15} /></button>
             <button onClick={() => window.neogara?.maximize()} title="Развернуть" aria-label="Развернуть"><Square size={12} /></button>
@@ -568,9 +930,9 @@ export default function App() {
 
         <div className="toolbar">
           <div className="toolbar-nav">
-            <IconButton label="Назад (Alt+←)" onClick={goBack} disabled={!activeTab?.canGoBack && isDesktop}><ArrowLeft size={18} /></IconButton>
-            <IconButton label="Вперёд (Alt+→)" onClick={goForward} disabled={!activeTab?.canGoForward && isDesktop}><ArrowRight size={18} /></IconButton>
-            <IconButton label="Обновить (F5)" onClick={reload} disabled={!activeTab?.url}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
+            <IconButton label={`Назад (${shortcutLabel(settings.shortcuts.back)})`} onClick={goBack} disabled={!activeTab?.canGoBack && isDesktop}><ArrowLeft size={18} /></IconButton>
+            <IconButton label={`Вперёд (${shortcutLabel(settings.shortcuts.forward)})`} onClick={goForward} disabled={!activeTab?.canGoForward && isDesktop}><ArrowRight size={18} /></IconButton>
+            <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
           </div>
           <form
             className={`address-bar ${addressFocused ? 'focused' : ''}`}
@@ -583,43 +945,32 @@ export default function App() {
               onChange={(event) => setAddress(event.target.value)}
               onFocus={() => setAddressFocused(true)}
               onBlur={() => setTimeout(() => setAddressFocused(false), 120)}
-              placeholder="Поиск или введите адрес"
               aria-label="Адресная строка"
               spellCheck={false}
               autoCapitalize="none"
             />
             {address && <button type="button" className="address-clear" onClick={() => { setAddress(''); addressRef.current?.focus(); }} aria-label="Очистить адрес"><X size={14} /></button>}
             <button type="submit" className="address-go" aria-label="Перейти"><ArrowRight size={16} /></button>
-            {addressFocused && (
-              <div className="address-suggestions" onMouseDown={(event) => event.preventDefault()}>
-                {resolvedAddress && (
-                  <button type="button" className="suggestion suggestion-primary" onClick={() => navigate(address)}>
-                    <span className="suggestion-icon"><Search size={16} /></span>
-                    <span><strong>{/^https?:\/\//i.test(address.trim()) || /^[^\s]+\.[^\s]+/.test(address.trim()) ? 'Перейти по адресу' : 'Найти в интернете'}</strong><small>{displayUrl(resolvedAddress)}</small></span>
-                    <span className="suggestion-enter">↵</span>
-                  </button>
-                )}
-                {suggestions.map((suggestion) => (
-                  <button type="button" className="suggestion" key={`${suggestion.type}-${suggestion.url}`} onClick={() => navigate(suggestion.url)}>
-                    <span className="suggestion-icon">{suggestion.type === 'bookmark' ? <BookmarkIcon size={15} /> : <History size={15} />}</span>
-                    <span><strong>{suggestion.title || hostname(suggestion.url)}</strong><small>{displayUrl(suggestion.url)}</small></span>
-                  </button>
-                ))}
-                {!resolvedAddress && suggestions.length === 0 && <div className="suggestions-empty">Начни вводить запрос или адрес</div>}
-              </div>
-            )}
           </form>
           <div className="toolbar-actions">
-            <IconButton label={isBookmarked ? 'Удалить закладку (Ctrl+D)' : 'Добавить в закладки (Ctrl+D)'} onClick={toggleBookmark} active={isBookmarked} className="bookmark-button"><Star size={18} fill={isBookmarked ? 'currentColor' : 'none'} /></IconButton>
+            <IconButton
+              label={activeTab?.incognito ? 'Закладки недоступны в инкогнито' : isBookmarked ? `Удалить закладку (${shortcutLabel(settings.shortcuts.bookmark)})` : `Добавить в закладки (${shortcutLabel(settings.shortcuts.bookmark)})`}
+              onClick={toggleBookmark}
+              active={isBookmarked}
+              disabled={activeTab?.incognito}
+              className="bookmark-button"
+            ><Star size={18} fill={isBookmarked ? 'currentColor' : 'none'} /></IconButton>
+            <IconButton label={activeTab?.readingMode ? 'Выйти из режима чтения' : 'Режим чтения'} onClick={toggleReader} active={activeTab?.readingMode} disabled={!activeTab?.url} className="reader-button"><BookOpen size={18} /></IconButton>
+            <IconButton label="Разрешения сайтов" onClick={openPermissions} active={panel === 'permissions'} className="permissions-button"><ShieldCheck size={18} /></IconButton>
             <span className="toolbar-divider" />
-            <IconButton label="История (Ctrl+H)" onClick={() => setPanel(panel === 'history' ? null : 'history')} active={panel === 'history'}><History size={18} /></IconButton>
+            <IconButton label={`История (${shortcutLabel(settings.shortcuts.history)})`} onClick={() => setPanel(panel === 'history' ? null : 'history')} active={panel === 'history'}><History size={18} /></IconButton>
             <IconButton label="Закладки" onClick={() => setPanel(panel === 'bookmarks' ? null : 'bookmarks')} active={panel === 'bookmarks'}><BookmarkIcon size={18} /></IconButton>
             <IconButton label="Загрузки" onClick={() => setPanel(panel === 'downloads' ? null : 'downloads')} active={panel === 'downloads'}><Download size={18} /></IconButton>
-            <IconButton label="Настройки (Ctrl+,)" onClick={() => setPanel(panel === 'settings' ? null : 'settings')} active={panel === 'settings'}><SettingsIcon size={18} /></IconButton>
+            <IconButton label={`Настройки (${shortcutLabel(settings.shortcuts.settings)})`} onClick={() => setPanel(panel === 'settings' ? null : 'settings')} active={panel === 'settings'}><SettingsIcon size={18} /></IconButton>
           </div>
         </div>
         <div className={`loading-line ${activeTab?.loading ? 'visible' : ''}`}><span /></div>
-        {settings.showBookmarksBar && (
+        {settings.showBookmarksBar && activeTab?.url && (
           <div className="bookmarks-bar">
             {bookmarks.length ? bookmarks.slice(0, 8).map((bookmark) => <button key={bookmark.id} onClick={() => navigate(bookmark.url)}><BookmarkIcon size={12} /><span>{bookmark.title || hostname(bookmark.url)}</span></button>) : <span className="bookmarks-empty">Сохраняй важные страницы звёздочкой</span>}
           </div>
@@ -643,13 +994,14 @@ export default function App() {
           <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId} onUpdate={updateTab} />
         ) : null)}
 
-        {activeTab && !activeTab.url && <StartPage key={activeTab.id} onNavigate={(value) => navigate(value)} onOpenBookmarks={() => setPanel('bookmarks')} recent={history} />}
+        {activeTab?.readingMode && activeTab.url && <ReaderView tab={activeTab} content={readerContent} loading={readerLoading} error={readerError} onClose={toggleReader} onRetry={() => void loadReader()} onOpenExternal={(url) => void openExternal(url)} />}
+        {activeTab && !activeTab.url && <StartPage key={activeTab.id} onNavigate={(value) => navigate(value)} />}
         {activeTab?.error && (
           <div className="error-page">
             <div className="error-card"><span className="error-icon"><XCircle size={28} /></span><span className="section-eyebrow">НЕ ПОЛУЧИЛОСЬ</span><h2>Страница не загрузилась</h2><p>{activeTab.error}</p><div className="error-actions"><button className="primary-button" onClick={reload}><RotateCw size={16} /> Попробовать снова</button><button className="secondary-button" onClick={() => activeTab.url && openExternal(activeTab.url)}><ExternalLink size={16} /> Открыть в системе</button></div></div>
           </div>
         )}
-        {!isDesktop && activeTab?.url && !activeTab.error && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
+        {!isDesktop && activeTab?.url && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
       </div>
 
       {panel && panel !== 'settings' && (
@@ -657,8 +1009,22 @@ export default function App() {
           <aside className="side-panel" onClick={(event) => event.stopPropagation()}>
             <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть панель"><X size={18} /></button>
             {panel === 'history' && <HistoryPanel entries={history} onNavigate={(url) => navigate(url)} onClear={clearHistory} />}
-            {panel === 'bookmarks' && <BookmarksPanel bookmarks={bookmarks} currentUrl={activeTab?.url || null} onNavigate={(url) => navigate(url)} onRemove={(id) => setBookmarks((current) => current.filter((bookmark) => bookmark.id !== id))} onAdd={toggleBookmark} />}
-            {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} />}
+            {panel === 'bookmarks' && <BookmarksPanel
+              bookmarks={bookmarks}
+              folders={bookmarkFolders}
+              currentUrl={activeTab?.incognito ? null : (activeTab?.url || null)}
+              onNavigate={(url) => navigate(url)}
+              onRemove={(id) => setBookmarks((current) => current.filter((bookmark) => bookmark.id !== id))}
+              onAdd={toggleBookmark}
+              onImport={(file) => void importBookmarks(file)}
+              onExport={(format) => void exportBookmarks(format)}
+              onCreateFolder={createBookmarkFolder}
+              onUpdateFolder={updateBookmarkFolder}
+              onDeleteFolder={deleteBookmarkFolder}
+              onMoveBookmark={moveBookmark}
+            />}
+            {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} onControl={controlDownload} onRemove={removeDownload} desktop={isDesktop} />}
+            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} desktop={isDesktop} onChange={updateSitePermission} onRemove={removeSitePermissions} />}
           </aside>
         </div>
       )}
@@ -667,11 +1033,36 @@ export default function App() {
         <div className="modal-scrim" onClick={() => setPanel(null)}>
           <div className="settings-modal" onClick={(event) => event.stopPropagation()}>
             <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть настройки"><X size={18} /></button>
-            <SettingsPanel settings={settings} onChange={setSettings} onClearData={clearData} />
+            <SettingsPanel
+              settings={settings}
+              onChange={setSettings}
+              onClearData={clearData}
+              onClearHistory={clearHistory}
+              onResetSettings={resetSettings}
+              onOpenDownloadsFolder={openDownloadsFolder}
+              onOpenIncognito={openIncognitoTab}
+              onOpenPermissions={openPermissions}
+              currentUrl={activeTab?.url || null}
+              desktop={isDesktop}
+            />
           </div>
         </div>
       )}
 
+      {tabSearchOpen && <TabSearch tabs={orderedTabs} groups={tabGroups} activeTabId={activeTabId} onSelect={(id) => { setActiveTabId(id); setTabSearchOpen(false); }} onCloseTab={closeTab} onClose={() => setTabSearchOpen(false)} />}
+      {tabMenu && tabMenuTab && <TabContextMenu
+        tab={tabMenuTab}
+        groups={tabGroups}
+        x={tabMenu.x}
+        y={tabMenu.y}
+        onClose={() => setTabMenu(null)}
+        onCloseTab={closeTab}
+        onTogglePin={togglePinTab}
+        onAssignGroup={assignTabGroup}
+        onCreateGroup={createTabGroup}
+        onRenameGroup={renameTabGroup}
+        onDeleteGroup={deleteTabGroup}
+      />}
       {toast && <div className="toast"><span><Check size={15} /></span>{toast}</div>}
     </div>
   );

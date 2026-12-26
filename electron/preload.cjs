@@ -8,6 +8,15 @@ contextBridge.exposeInMainWorld('neogara', {
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   openDownloadsFolder: () => ipcRenderer.invoke('downloads:open-folder'),
   registerWebview: (webContentsId) => ipcRenderer.invoke('webview:register', webContentsId),
+  setAdBlocker: (enabled) => ipcRenderer.invoke('adblock:set-enabled', enabled),
+  setAdBlockExceptions: (exceptions) => ipcRenderer.invoke('adblock:set-exceptions', exceptions),
+  setSitePermissions: (permissions) => ipcRenderer.invoke('permissions:set', permissions),
+  respondToPermission: (id, allowed) => ipcRenderer.invoke('permissions:respond', id, allowed),
+  permissionsReady: () => ipcRenderer.invoke('permissions:ready'),
+  controlDownload: (id, action) => ipcRenderer.invoke('downloads:control', id, action),
+  getReaderContent: (webContentsId) => ipcRenderer.invoke('webview:reader', webContentsId),
+  saveTextFile: (filename, content) => ipcRenderer.invoke('shell:save-text', { filename, content }),
+  clearIncognito: () => ipcRenderer.invoke('incognito:clear'),
   onOpenWindow: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('webview:open-window', listener);
@@ -17,5 +26,10 @@ contextBridge.exposeInMainWorld('neogara', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('download:event', listener);
     return () => ipcRenderer.removeListener('download:event', listener);
+  },
+  onPermissionRequest: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('permission:request', listener);
+    return () => ipcRenderer.removeListener('permission:request', listener);
   },
 });
