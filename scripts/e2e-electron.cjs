@@ -192,9 +192,18 @@ async function downloadScenario({ app, page, fixture }) {
   await page.locator('.start-input-field').waitFor();
   await navigate(page, `${fixture.baseUrl}/download.txt`);
   await page.getByRole('button', { name: 'Загрузки', exact: true }).click();
-  await page.waitForFunction(() => [...document.querySelectorAll('.download-row')].some((row) => (
-    row.textContent.includes('e2e-download.txt') && row.textContent.includes('Готово')
-  )), undefined, { timeout: 20_000 });
+  try {
+    await page.waitForFunction(() => [...document.querySelectorAll('.download-row')].some((row) => (
+      row.textContent.includes('e2e-download.txt') && row.textContent.includes('Готово')
+    )), undefined, { timeout: 20_000 });
+  } catch (error) {
+    const panel = await page.locator('.side-panel').innerText().catch(() => '<no downloads panel>');
+    const files = fs.readdirSync(fixture.downloads);
+    const guests = await guestSnapshots(app);
+    const diagnostic = `Download diagnostics: panel=${JSON.stringify(panel)} files=${JSON.stringify(files)} guests=${JSON.stringify(guests)}`;
+    console.log(`::error::${diagnostic.replace(/%/g, '%25').replace(/\r/g, '%0D')}`);
+    throw new Error(`${diagnostic}; ${error.message}`);
+  }
   assert.equal(
     fs.readFileSync(path.join(fixture.downloads, 'e2e-download.txt'), 'utf8'),
     'downloaded by the native Electron session',
@@ -202,8 +211,16 @@ async function downloadScenario({ app, page, fixture }) {
 }
 
 async function main() {
-  await runScenario('settings, native navigation, reader, permissions, tabs, incognito and restoration', browserScenario);
-  await runScenario('native download and completed file', downloadScenario);
+  const selected = process.env.E2E_SCENARIO;
+  if (!selected || selected === 'browser') {
+    await runScenario('settings, native navigation, reader, permissions, tabs, incognito and restoration', browserScenario);
+  }
+  if (!selected || selected === 'download') {
+    await runScenario('native download and completed file', downloadScenario);
+  }
+  if (selected && !['browser', 'download'].includes(selected)) {
+    throw new Error(`Unknown E2E_SCENARIO=${selected}`);
+  }
 }
 
 main().catch((error) => {
