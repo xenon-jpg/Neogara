@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        if: always()
       - name: Install Tauri Linux prerequisites
         run: |
           sudo apt-get update
