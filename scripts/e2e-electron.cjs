@@ -109,6 +109,9 @@ async function runScenario(name, scenario) {
     app = launched.app;
     await scenario({ ...launched, fixture });
     console.log(`Electron E2E passed: ${name}`);
+  } catch (error) {
+    error.message = `[${name}] ${error.message}`;
+    throw error;
   } finally {
     if (app) {
       try { await app.close(); } catch (error) { console.error(`Electron cleanup: ${error.message}`); }
@@ -204,6 +207,13 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  const message = error?.stack || String(error);
+  console.error(message);
+  // GitHub Actions exposes these as check annotations even when the job log
+  // archive is unavailable to a local diagnostic client.
+  for (const line of message.split(/\r?\n/)) {
+    const escaped = line.replace(/%/g, '%25').replace(/\r/g, '%0D');
+    console.log(`::error::${escaped}`);
+  }
   process.exitCode = 1;
 });
