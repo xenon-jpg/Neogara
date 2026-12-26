@@ -34,7 +34,7 @@ jobs:
       - name: Install Tauri Linux prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config xvfb xauth
       - name: Install frontend dependencies for Tauri
         run: ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund
       - name: Check Rust shell
@@ -50,3 +50,19 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build Tauri application
         run: npm run tauri:build -- --no-bundle
+      - name: Smoke launch Tauri shell
+        run: |
+          set +e
+          timeout 20s xvfb-run -a ./src-tauri/target/release/neogara-desktop > /tmp/neogara-tauri-smoke.log 2>&1
+          status=$?
+          if [ "$status" -eq 124 ]; then
+            echo "Tauri shell stayed running for 20 seconds"
+            exit 0
+          fi
+          cat /tmp/neogara-tauri-smoke.log
+          if [ "$status" -eq 0 ]; then
+            echo "::error::Tauri shell exited before the smoke timeout"
+            exit 1
+          fi
+          tail -20 /tmp/neogara-tauri-smoke.log | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/'
+          exit "$status"
