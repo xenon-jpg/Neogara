@@ -1,0 +1,209 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { _electron: electron } = require('playwright-core');
+
+const root = path.resolve(__dirname, '..');
+const article = `<!doctype html>
+<html><head><title>Neogara E2E</title></head><body>
+<article><h1>Native navigation works</h1><p>This text came from the Electron guest webview.</p></article>
+</body></html>`;
+
+async function createFixture() {
+  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'neogara-electron-e2e-'));
+  const downloads = path.join(temporaryDirectory, 'downloads');
+  fs.mkdirSync(downloads);
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture.invalid');
+    if (url.pathname === '/download.txt') {
+      response.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="e2e-download.txt"',
+      });
+      response.end('downloaded by the native Electron session');
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    response.end(article);
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  return {
+    temporaryDirectory,
+    downloads,
+    profile: path.join(temporaryDirectory, 'profile'),
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    async close() {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+    },
+  };
+}
+
+async function launch(fixture) {
+  const app = await electron.launch({
+    cwd: root,
+    args: [`--user-data-dir=${fixture.profile}`, '.'],
+    env: {
+      ...process.env,
+      XDG_CONFIG_HOME: path.join(fixture.temporaryDirectory, 'config'),
+      XDG_CACHE_HOME: path.join(fixture.temporaryDirectory, 'cache'),
+    },
+    timeout: 45_000,
+  });
+  // Keep downloaded files inside the test fixture instead of the developer's
+  // real Downloads folder. This changes only the test Electron main process.
+  await app.evaluate(({ app: electronApp }, directory) => {
+    electronApp.setPath('downloads', directory);
+  }, fixture.downloads);
+  const page = await app.firstWindow();
+  page.setDefaultTimeout(15_000);
+  await page.locator('.browser-shell').waitFor();
+  return { app, page };
+}
+
+async function navigate(page, url) {
+  const address = page.getByRole('textbox', { name: 'Адресная строка', exact: true });
+  await address.fill(url);
+  await address.press('Enter');
+}
+
+async function guestSnapshots(app) {
+  return app.evaluate(({ webContents }) => webContents.getAllWebContents()
+    .filter((contents) => contents.getType() === 'webview')
+    .map((contents) => ({ url: contents.getURL(), title: contents.getTitle() })));
+}
+
+async function waitForGuest(app, url) {
+  const deadline = Date.now() + 20_000;
+  let snapshots = [];
+  while (Date.now() < deadline) {
+    snapshots = await guestSnapshots(app);
+    const match = snapshots.find((snapshot) => snapshot.url === url);
+    if (match) return match;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Guest webview did not reach ${url}; snapshots: ${JSON.stringify(snapshots)}`);
+}
+
+async function waitForTabTitle(page, title) {
+  await page.waitForFunction(
+    (expected) => document.querySelector('.browser-tab.active .tab-title')?.textContent === expected,
+    title,
+    { timeout: 20_000 },
+  );
+}
+
+async function runScenario(name, scenario) {
+  const fixture = await createFixture();
+  let app;
+  try {
+    const launched = await launch(fixture);
+    app = launched.app;
+    await scenario({ ...launched, fixture });
+    console.log(`Electron E2E passed: ${name}`);
+  } finally {
+    if (app) {
+      try { await app.close(); } catch (error) { console.error(`Electron cleanup: ${error.message}`); }
+    }
+    await fixture.close();
+  }
+}
+
+async function browserScenario({ app, page, fixture }) {
+  await page.locator('.start-input-field').waitFor();
+  assert.equal(await page.locator('.browser-tab').count(), 1, 'starts with one tab');
+
+  await page.getByRole('button', { name: /Настройки/ }).click();
+  await page.getByRole('button', { name: 'Светлая', exact: true }).click();
+  await page.getByLabel('Поисковая система', { exact: true }).selectOption('google');
+  await page.waitForFunction(() => {
+    const saved = JSON.parse(localStorage.getItem('neogara.settings') || '{}');
+    return document.documentElement.dataset.theme === 'light'
+      && saved.theme === 'light'
+      && saved.searchEngine === 'google';
+  });
+  await page.getByRole('button', { name: 'Закрыть настройки', exact: true }).click();
+
+  const articleUrl = `${fixture.baseUrl}/article`;
+  await navigate(page, articleUrl);
+  const guest = await waitForGuest(app, articleUrl);
+  assert.equal(guest.title, 'Neogara E2E');
+  await waitForTabTitle(page, 'Neogara E2E');
+  const guestText = await app.evaluate(({ webContents }, url) => {
+    const contents = webContents.getAllWebContents().find((item) => item.getType() === 'webview' && item.getURL() === url);
+    return contents ? contents.executeJavaScript('document.body.innerText') : '';
+  }, articleUrl);
+  assert.match(guestText, /This text came from the Electron guest webview/);
+
+  // Verify that the real preload IPC persists a site rule, without claiming
+  // that Tauri has Electron's asynchronous permission prompt.
+  await page.getByRole('button', { name: 'Разрешения сайтов', exact: true }).click();
+  await page.getByLabel('Геолокация — 127.0.0.1', { exact: true }).selectOption('deny');
+  await page.waitForFunction(() => {
+    const rules = JSON.parse(localStorage.getItem('neogara.permissions') || '{}');
+    return rules['127.0.0.1']?.geolocation === 'deny';
+  });
+  await page.getByRole('button', { name: 'Закрыть панель', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Режим чтения', exact: true }).click();
+  await page.locator('.reader-article').waitFor();
+  assert.match(await page.locator('.reader-article').innerText(), /Native navigation works/);
+  await page.getByRole('button', { name: 'Вернуться к странице', exact: true }).click();
+
+  await page.keyboard.press('Control+t');
+  await page.waitForFunction(() => document.querySelectorAll('.browser-tab').length === 2);
+  await page.keyboard.press('Control+w');
+  await page.waitForFunction(() => document.querySelectorAll('.browser-tab').length === 1);
+
+  // Incognito tabs use the real non-persistent Electron partition. This check
+  // covers tab lifecycle; cookie isolation is intentionally a separate claim.
+  await page.getByRole('button', { name: 'Новая инкогнито-вкладка', exact: true }).click();
+  await page.waitForFunction(() => Boolean(document.querySelector('.browser-tab.active.incognito')));
+  const incognitoUrl = `${fixture.baseUrl}/article?incognito=1`;
+  await navigate(page, incognitoUrl);
+  await waitForGuest(app, incognitoUrl);
+  await page.keyboard.press('Control+w');
+  await page.waitForFunction(() => !document.querySelector('.browser-tab.incognito'));
+  assert.equal(await page.locator('.browser-tab').count(), 1);
+
+  await page.waitForFunction((url) => {
+    const tabs = JSON.parse(localStorage.getItem('neogara.tabs') || '[]');
+    return tabs.some((tab) => tab.url === url);
+  }, articleUrl);
+  await page.reload();
+  await page.locator('.browser-tab').waitFor();
+  await waitForTabTitle(page, 'Neogara E2E');
+  await waitForGuest(app, articleUrl);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
+}
+
+async function downloadScenario({ app, page, fixture }) {
+  await page.locator('.start-input-field').waitFor();
+  await navigate(page, `${fixture.baseUrl}/download.txt`);
+  await page.getByRole('button', { name: 'Загрузки', exact: true }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.download-row')].some((row) => (
+    row.textContent.includes('e2e-download.txt') && row.textContent.includes('Готово')
+  )), undefined, { timeout: 20_000 });
+  assert.equal(
+    fs.readFileSync(path.join(fixture.downloads, 'e2e-download.txt'), 'utf8'),
+    'downloaded by the native Electron session',
+  );
+}
+
+async function main() {
+  await runScenario('settings, native navigation, reader, permissions, tabs, incognito and restoration', browserScenario);
+  await runScenario('native download and completed file', downloadScenario);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

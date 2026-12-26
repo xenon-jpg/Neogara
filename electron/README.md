@@ -9,3 +9,5 @@ Incognito tabs use the non-persistent `neogara-incognito` session. Its cookies, 
 The renderer never receives Node.js or Electron privileges. The browser iframe preview cannot apply network blocking or isolate cookies for cross-origin frames; use the desktop version for those features.
 
 The optional Tauri shell in `src-tauri/` retains React/TypeScript and the same visual interface but has a narrower native capability set. See [`src-tauri/README.md`](../src-tauri/README.md) for its compilation status and compatibility boundaries. Do not equate a successful frontend build with a successfully compiled or launched Tauri application.
+
+Run `xvfb-run -a npm run test:e2e:electron` for the real Electron interaction scenarios. The [parity matrix](../docs/native-parity.md) lists what those scenarios do and do not establish.

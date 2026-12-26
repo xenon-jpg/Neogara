@@ -33,4 +33,4 @@ Electron remains the full native browser implementation and fallback. The follow
 - Native load-error, favicon and some history details depend on the platform webview. Reader mode uses JavaScript evaluation and does not claim a native readability engine.
 - Linux incognito isolation is temporary on-disk isolation. Windows and macOS have additional WebView2/WKWebView version requirements documented by Tauri.
 
-See the repository README for the shared browser features and `electron/README.md` for the full Electron implementation. The Crimson Eye canvas and its `eye-and-sides` layout are independent of this shell and are preserved unchanged.
+See the repository README for the shared browser features and `electron/README.md` for the full Electron implementation. The [Electron/Tauri parity matrix](../docs/native-parity.md) records each capability and the remaining E2E gaps. The Crimson Eye canvas and its `eye-and-sides` layout are independent of this shell and are preserved unchanged.

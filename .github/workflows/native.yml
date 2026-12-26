@@ -50,6 +50,8 @@ jobs:
           fi
           tail -20 /tmp/neogara-electron-smoke.log | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/'
           exit "$status"
+      - name: Electron interaction E2E
+        run: xvfb-run -a npm run test:e2e:electron
 
   rust:
     runs-on: ubuntu-latest
