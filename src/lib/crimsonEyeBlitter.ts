@@ -16,10 +16,6 @@ const COMBO_COUNT = R_LEVELS * GB_LEVELS * BG_LEVELS;
 const RENDER_CELL_W = CELL_W * CANVAS_SCALE;
 const RENDER_CELL_H = CELL_H * CANVAS_SCALE;
 const CELL_PIXELS = RENDER_CELL_W * RENDER_CELL_H;
-const CELL_OFFSETS = Array.from(
-  { length: CELL_PIXELS },
-  (_, index) => Math.floor(index / RENDER_CELL_W) * (GRID_W * RENDER_CELL_W) + (index % RENDER_CELL_W),
-);
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -112,19 +108,28 @@ export class CrimsonEyeBlitter {
   }
 
   render(frame: CrimsonFrame, pixels: Uint32Array): void {
-    for (let index = 0; index < GRID_W * GRID_H; index += 1) {
-      const row = Math.floor(index / GRID_W);
-      const col = index % GRID_W;
-      const red = frame.fg[index * 3];
-      const grey = frame.fg[index * 3 + 1];
-      const background = frame.bg[index];
-      const combo = this.redQuantization[red] * (GB_LEVELS * BG_LEVELS)
-        + this.greyQuantization[grey] * BG_LEVELS
-        + this.backgroundQuantization[background];
-      const tileOffset = (frame.charIndices[index] * COMBO_COUNT + combo) * CELL_PIXELS;
-      const destination = row * RENDER_CELL_H * this.pixelWidth + col * RENDER_CELL_W;
-      for (let pixel = 0; pixel < CELL_PIXELS; pixel += 1) {
-        pixels[destination + CELL_OFFSETS[pixel]] = this.tiles[tileOffset + pixel];
+    const tiles = this.tiles;
+    const pixelWidth = this.pixelWidth;
+    let index = 0;
+    for (let row = 0; row < GRID_H; row += 1) {
+      let destination = row * RENDER_CELL_H * pixelWidth;
+      for (let col = 0; col < GRID_W; col += 1) {
+        const red = frame.fg[index * 3];
+        const grey = frame.fg[index * 3 + 1];
+        const background = frame.bg[index];
+        const combo = this.redQuantization[red] * (GB_LEVELS * BG_LEVELS)
+          + this.greyQuantization[grey] * BG_LEVELS
+          + this.backgroundQuantization[background];
+        const tileOffset = (frame.charIndices[index] * COMBO_COUNT + combo) * CELL_PIXELS;
+        for (let cellRow = 0; cellRow < RENDER_CELL_H; cellRow += 1) {
+          const source = tileOffset + cellRow * RENDER_CELL_W;
+          const target = destination + cellRow * pixelWidth;
+          for (let cellCol = 0; cellCol < RENDER_CELL_W; cellCol += 1) {
+            pixels[target + cellCol] = tiles[source + cellCol];
+          }
+        }
+        index += 1;
+        destination += RENDER_CELL_W;
       }
     }
   }

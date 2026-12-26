@@ -11,6 +11,9 @@
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build && node scripts/postbuild.cjs",
     "preview": "vite preview --host 0.0.0.0",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
     "electron:dev": "concurrently -k \"npm:dev\" \"npm:electron:wait\"",
     "electron:wait": "wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .",
     "electron": "electron .",
@@ -20,11 +23,13 @@
   "dependencies": {
     "@fontsource-variable/manrope": "^6.0.0",
     "@ghostery/adblocker-electron": "^2.20.3",
+    "@tauri-apps/api": "^2.13.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",

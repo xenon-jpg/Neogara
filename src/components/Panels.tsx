@@ -260,6 +260,8 @@ interface SettingsPanelProps {
   onOpenPermissions: () => void;
   currentUrl?: string | null;
   desktop: boolean;
+  /** Tauri does not expose Electron's external-request Ghostery hook. */
+  adBlockerSupported?: boolean;
   defaultTab?: SettingsTab;
 }
 
@@ -274,12 +276,14 @@ export function SettingsPanel({
   onOpenPermissions,
   currentUrl,
   desktop,
+  adBlockerSupported,
   defaultTab = 'general',
 }: SettingsPanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(defaultTab);
   const active = SETTINGS_TABS.find((tab) => tab.id === activeTab) || SETTINGS_TABS[0];
   const shortcuts = settings.shortcuts || DEFAULT_SHORTCUTS;
   const exceptions = settings.adBlockExceptions || [];
+  const networkBlockingSupported = adBlockerSupported ?? desktop;
   const currentSite = siteHostname(currentUrl);
   const toggleException = () => {
     if (!currentSite) return;
@@ -312,14 +316,14 @@ export function SettingsPanel({
         {activeTab === 'privacy' && <>
           <SettingsGroup title="Защита" description="Блокировка рекламы и контроль сохранения посещений">
             <div className="settings-toggles">
-              <SettingsToggle title="Блокировщик рекламы" description={desktop ? 'Списки Brave, EasyList и uBlock Origin в desktop-версии' : 'Доступно в desktop-версии; веб-превью ограничено iframe'} checked={settings.adBlocker} disabled={!desktop} onChange={(adBlocker) => onChange({ ...settings, adBlocker })} />
+              <SettingsToggle title="Блокировщик рекламы" description={networkBlockingSupported ? 'Списки Brave, EasyList и uBlock Origin в desktop-версии' : desktop ? 'Полная блокировка запросов доступна в Electron; Tauri webview не перехватывает external requests' : 'Доступно в desktop-версии; веб-превью ограничено iframe'} checked={settings.adBlocker} disabled={!desktop || !networkBlockingSupported} onChange={(adBlocker) => onChange({ ...settings, adBlocker })} />
               <SettingsToggle title="Сохранять историю" description="Записывать посещённые сайты на этом устройстве" checked={settings.saveHistory} onChange={(saveHistory) => onChange({ ...settings, saveHistory })} />
             </div>
           </SettingsGroup>
           <SettingsGroup title="Исключения блокировщика" description="Разрешить содержимое текущего сайта">
-            {currentSite ? <button type="button" className="secondary-button" disabled={!desktop} onClick={toggleException}>{exceptions.includes(currentSite) ? 'Убрать исключение' : `Разрешить ${currentSite}`}</button> : <p className="settings-note">Открой сайт, чтобы добавить исключение.</p>}
-            {exceptions.length > 0 && <div className="exception-list">{exceptions.map((site) => <span key={site}>{site}<button type="button" className="icon-button subtle" onClick={() => onChange({ ...settings, adBlockExceptions: exceptions.filter((item) => item !== site) })} aria-label={`Убрать исключение ${site}`}><X size={12} /></button></span>)}</div>}
-            {!desktop && <p className="settings-note">Исключения применяются в desktop-версии.</p>}
+            {currentSite ? <button type="button" className="secondary-button" disabled={!desktop || !networkBlockingSupported} onClick={toggleException}>{exceptions.includes(currentSite) ? 'Убрать исключение' : `Разрешить ${currentSite}`}</button> : <p className="settings-note">Открой сайт, чтобы добавить исключение.</p>}
+            {exceptions.length > 0 && <div className="exception-list">{exceptions.map((site) => <span key={site}>{site}<button type="button" className="icon-button subtle" disabled={!desktop || !networkBlockingSupported} onClick={() => onChange({ ...settings, adBlockExceptions: exceptions.filter((item) => item !== site) })} aria-label={`Убрать исключение ${site}`}><X size={12} /></button></span>)}</div>}
+            {(!desktop || !networkBlockingSupported) && <p className="settings-note">{networkBlockingSupported ? 'Исключения применяются в desktop-версии.' : 'Исключения Ghostery доступны только в Electron.'}</p>}
           </SettingsGroup>
           <SettingsGroup title="Локальные данные" description="История и разрешения хранятся только на этом устройстве">
             <div className="settings-actions"><button type="button" className="secondary-button" onClick={onOpenPermissions}><ShieldCheck size={15} /> Разрешения сайтов</button><button type="button" className="secondary-button" onClick={onClearHistory}><Trash2 size={15} /> Очистить историю</button></div>
