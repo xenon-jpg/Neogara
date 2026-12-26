@@ -1,20 +1,41 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bookmark,
   Check,
   Clock3,
   Download,
   ExternalLink,
+  EyeOff,
+  Folder,
   FolderOpen,
+  FolderPlus,
   Globe2,
   History,
+  Info,
+  Monitor,
   Moon,
+  Pause,
+  Play,
+  RotateCcw,
   Search,
+  ShieldCheck,
+  Square,
   Sun,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { SEARCH_ENGINES, formatBytes, formatTime, hostname } from '../lib/browser';
-import type { Bookmark as BookmarkType, DownloadEntry, HistoryEntry, Settings } from '../types';
+import { siteHostname } from '../lib/permissions';
+import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_LABELS, shortcutFromEvent, shortcutLabel } from '../lib/shortcuts';
+import type {
+  Bookmark as BookmarkType,
+  BookmarkFolder,
+  DownloadEntry,
+  HistoryEntry,
+  Settings,
+  ShortcutAction,
+} from '../types';
 
 interface PanelHeaderProps {
   icon: React.ReactNode;
@@ -67,24 +88,54 @@ export function HistoryPanel({ entries, onNavigate, onClear }: HistoryPanelProps
 
 interface BookmarksPanelProps {
   bookmarks: BookmarkType[];
+  folders: BookmarkFolder[];
   currentUrl: string | null;
   onNavigate: (url: string) => void;
   onRemove: (id: string) => void;
   onAdd: () => void;
+  onImport: (file: File) => void;
+  onExport: (format: 'json' | 'html') => void;
+  onCreateFolder: (name: string) => void;
+  onUpdateFolder: (id: string, name: string) => void;
+  onDeleteFolder: (id: string) => void;
+  onMoveBookmark: (id: string, folderId?: string) => void;
 }
 
-export function BookmarksPanel({ bookmarks, currentUrl, onNavigate, onRemove, onAdd }: BookmarksPanelProps) {
+export function BookmarksPanel({ bookmarks, folders, currentUrl, onNavigate, onRemove, onAdd, onImport, onExport, onCreateFolder, onUpdateFolder, onDeleteFolder, onMoveBookmark }: BookmarksPanelProps) {
   const [query, setQuery] = useState('');
-  const filtered = bookmarks.filter((bookmark) => `${bookmark.title} ${bookmark.url}`.toLowerCase().includes(query.toLowerCase()));
+  const [folderFilter, setFolderFilter] = useState('all');
+  const [folderName, setFolderName] = useState('');
+  const [showFolderForm, setShowFolderForm] = useState(false);
+  const selectedFolder = folders.find((folder) => folder.id === folderFilter);
+  useEffect(() => {
+    if (folderFilter !== 'all' && folderFilter !== 'unfiled' && !selectedFolder) setFolderFilter('all');
+  }, [folderFilter, selectedFolder]);
+  const filtered = bookmarks.filter((bookmark) => {
+    const inFolder = folderFilter === 'all' || (folderFilter === 'unfiled' ? !bookmark.folderId : bookmark.folderId === folderFilter);
+    return inFolder && `${bookmark.title} ${bookmark.url}`.toLowerCase().includes(query.toLowerCase());
+  });
+  const unfiled = bookmarks.filter((bookmark) => !bookmark.folderId).length;
   return (
     <div className="panel-body">
       <PanelHeader
         icon={<Bookmark size={20} />}
         title="Закладки"
-        subtitle="Самое важное — под рукой"
-        action={<button className="icon-button subtle" onClick={onAdd} disabled={!currentUrl} title="Добавить текущую страницу"><Bookmark size={16} /></button>}
+        subtitle="Папки, импорт и резервные копии"
+        action={<div className="panel-header-actions">
+          <label className="icon-button subtle" title="Импортировать закладки"><Upload size={15} /><input type="file" accept=".json,.html,.htm,application/json,text/html" onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.target.value = ''; }} /></label>
+          <button className="icon-button subtle" onClick={() => onExport('json')} title="Экспорт в JSON" aria-label="Экспорт закладок в JSON"><Download size={15} /></button>
+          <button className="icon-button subtle" onClick={() => onExport('html')} title="Экспорт в HTML" aria-label="Экспорт закладок в HTML"><ExternalLink size={15} /></button>
+          <button className="icon-button subtle" onClick={onAdd} disabled={!currentUrl} title="Добавить текущую страницу"><Bookmark size={16} /></button>
+        </div>}
       />
       <label className="panel-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти закладку" /></label>
+      <div className="bookmark-folder-bar">
+        <select value={folderFilter} onChange={(event) => setFolderFilter(event.target.value)} aria-label="Фильтр папок закладок"><option value="all">Все закладки</option>{folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>)}<option value="unfiled">Без папки</option></select>
+        <button type="button" className="secondary-button" onClick={() => setShowFolderForm((value) => !value)}><FolderPlus size={14} /> Папка</button>
+      </div>
+      {folderFilter === 'unfiled' && <div className="bookmark-folder-note">Показаны закладки без папки: {unfiled}</div>}
+      {selectedFolder && <div className="bookmark-folder-management"><Folder size={14} /><input key={selectedFolder.id} defaultValue={selectedFolder.name} onBlur={(event) => { const name = event.target.value.trim(); if (name && name !== selectedFolder.name) onUpdateFolder(selectedFolder.id, name); }} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} aria-label="Название папки" /><button type="button" className="icon-button subtle" onClick={() => onDeleteFolder(selectedFolder.id)} title="Удалить папку"><Trash2 size={14} /></button></div>}
+      {showFolderForm && <form className="bookmark-folder-create" onSubmit={(event) => { event.preventDefault(); const name = folderName.trim(); if (!name) return; onCreateFolder(name); setFolderName(''); setShowFolderForm(false); setFolderFilter('all'); }}><input autoFocus value={folderName} onChange={(event) => setFolderName(event.target.value)} placeholder="Название новой папки" aria-label="Название новой папки" /><button type="submit" className="primary-small" disabled={!folderName.trim()}>Создать</button></form>}
       <div className="panel-list">
         {filtered.length ? filtered.map((bookmark) => (
           <div className="bookmark-row" key={bookmark.id}>
@@ -92,11 +143,12 @@ export function BookmarksPanel({ bookmarks, currentUrl, onNavigate, onRemove, on
               <span className="row-favicon bookmark-favicon"><Bookmark size={15} /></span>
               <span className="row-copy"><strong>{bookmark.title || hostname(bookmark.url)}</strong><span>{bookmark.url}</span></span>
             </button>
+            <select className="bookmark-folder-select" value={bookmark.folderId || ''} onChange={(event) => onMoveBookmark(bookmark.id, event.target.value || undefined)} aria-label={`Папка для ${bookmark.title || bookmark.url}`}><option value="">Без папки</option>{folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>)}</select>
             <button className="icon-button subtle row-remove" onClick={() => onRemove(bookmark.id)} title="Удалить закладку"><Trash2 size={15} /></button>
           </div>
-        )) : <div className="panel-empty"><span><Bookmark size={25} /></span><h3>{query ? 'Ничего не найдено' : 'Закладок пока нет'}</h3><p>{query ? 'Попробуй другой запрос.' : 'Нажми на звёздочку в адресной строке, чтобы сохранить страницу.'}</p>{currentUrl && <button className="primary-small" onClick={onAdd}>Добавить текущую страницу</button>}</div>}
+        )) : <div className="panel-empty"><span><Bookmark size={25} /></span><h3>{query || folderFilter !== 'all' ? 'Ничего не найдено' : 'Закладок пока нет'}</h3><p>{query || folderFilter !== 'all' ? 'Попробуй другой запрос или папку.' : 'Нажми на звёздочку в адресной строке, чтобы сохранить страницу.'}</p>{currentUrl && <button className="primary-small" onClick={onAdd}>Добавить текущую страницу</button>}</div>}
       </div>
-      <div className="panel-footnote"><Bookmark size={13} /> {bookmarks.length} {bookmarks.length === 1 ? 'закладка' : 'закладок'}</div>
+      <div className="panel-footnote"><Bookmark size={13} /> {bookmarks.length} закладок · {folders.length} папок · JSON и HTML</div>
     </div>
   );
 }
@@ -104,9 +156,12 @@ export function BookmarksPanel({ bookmarks, currentUrl, onNavigate, onRemove, on
 interface DownloadsPanelProps {
   downloads: DownloadEntry[];
   onOpenFolder: () => void;
+  onControl: (id: string, action: 'pause' | 'resume' | 'cancel') => void;
+  onRemove: (id: string) => void;
+  desktop: boolean;
 }
 
-export function DownloadsPanel({ downloads, onOpenFolder }: DownloadsPanelProps) {
+export function DownloadsPanel({ downloads, onOpenFolder, onControl, onRemove, desktop }: DownloadsPanelProps) {
   return (
     <div className="panel-body">
       <PanelHeader
@@ -118,47 +173,188 @@ export function DownloadsPanel({ downloads, onOpenFolder }: DownloadsPanelProps)
       <div className="panel-list downloads-list">
         {downloads.length ? downloads.map((download) => {
           const progress = download.totalBytes > 0 ? Math.min(100, (download.receivedBytes / download.totalBytes) * 100) : download.state === 'completed' ? 100 : 0;
+          const status = download.state === 'completed' ? 'Готово' : download.state === 'paused' ? 'Приостановлено' : download.state === 'progressing' ? `${formatBytes(download.receivedBytes)} из ${formatBytes(download.totalBytes)}` : download.state === 'cancelled' ? 'Отменено' : 'Ошибка загрузки';
+          const active = download.state === 'progressing' || download.state === 'paused';
           return (
             <div className="download-row" key={download.id}>
               <span className="download-icon"><Download size={18} /></span>
-              <div className="download-copy"><strong>{download.filename}</strong><span>{download.state === 'completed' ? 'Готово' : download.state === 'progressing' ? `${formatBytes(download.receivedBytes)} из ${formatBytes(download.totalBytes)}` : download.state === 'cancelled' ? 'Отменено' : 'Ошибка загрузки'}</span>{download.state === 'progressing' && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}{download.error && <small>{download.error}</small>}</div>
-              {download.state === 'completed' && <Check size={17} className="download-check" />}
+              <div className="download-copy"><strong>{download.filename}</strong><span>{status}</span>{active && <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>}{download.error && <small>{download.error}</small>}</div>
+              <div className="download-actions">
+                {active && <button type="button" className="icon-button subtle" disabled={!desktop} onClick={() => onControl(download.id, download.state === 'paused' ? 'resume' : 'pause')} title={download.state === 'paused' ? 'Продолжить' : 'Приостановить'} aria-label={download.state === 'paused' ? 'Продолжить загрузку' : 'Приостановить загрузку'}>{download.state === 'paused' ? <Play size={14} /> : <Pause size={14} />}</button>}
+                {active && <button type="button" className="icon-button subtle" disabled={!desktop} onClick={() => onControl(download.id, 'cancel')} title="Отменить загрузку" aria-label="Отменить загрузку"><X size={14} /></button>}
+                <button type="button" className="icon-button subtle" onClick={() => onRemove(download.id)} title="Убрать из списка" aria-label="Убрать из списка"><Trash2 size={14} /></button>
+                {download.state === 'completed' && <Check size={17} className="download-check" />}
+              </div>
             </div>
           );
         }) : <div className="panel-empty"><span><Download size={25} /></span><h3>Загрузок пока нет</h3><p>Файлы из браузера появятся здесь. Их можно найти в папке «Загрузки».</p><button className="primary-small" onClick={onOpenFolder}>Открыть папку</button></div>}
       </div>
-      <div className="panel-footnote"><FolderOpen size={13} /> Сохраняются в системную папку загрузок</div>
+      <div className="panel-footnote"><FolderOpen size={13} /> Удаление из списка не удаляет файл</div>
     </div>
   );
 }
+
+interface SettingsGroupProps {
+  title: string;
+  description: string;
+  children: React.ReactNode;
+}
+
+function SettingsGroup({ title, description, children }: SettingsGroupProps) {
+  return (
+    <section className="settings-section">
+      <div className="settings-label"><span>{title}</span><small>{description}</small></div>
+      {children}
+    </section>
+  );
+}
+
+interface SettingsToggleProps {
+  title: string;
+  description: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}
+
+function SettingsToggle({ title, description, checked, onChange, disabled = false }: SettingsToggleProps) {
+  return (
+    <label className="toggle-row">
+      <span><strong>{title}</strong><small>{description}</small></span>
+      <input type="checkbox" aria-label={title} checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <i />
+    </label>
+  );
+}
+
+function ShortcutEditor({ action, value, onChange }: { action: ShortcutAction; value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="shortcut-row">
+      <span>{SHORTCUT_LABELS[action]}</span>
+      <div className="shortcut-editor">
+        <input className="shortcut-input" data-shortcut-capture="true" readOnly value={shortcutLabel(value)} onClick={(event) => event.currentTarget.select()} onKeyDown={(event) => { event.preventDefault(); event.stopPropagation(); const next = shortcutFromEvent(event); if (next) onChange(next); }} aria-label={`Горячая клавиша: ${SHORTCUT_LABELS[action]}`} title="Нажми новую комбинацию клавиш" />
+        <button type="button" className="icon-button subtle" onClick={() => onChange(DEFAULT_SHORTCUTS[action])} title="Сбросить комбинацию" aria-label={`Сбросить ${SHORTCUT_LABELS[action]}`}><RotateCcw size={12} /></button>
+      </div>
+    </div>
+  );
+}
+
+type SettingsTab = 'general' | 'privacy' | 'tabs' | 'data' | 'about';
+
+const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; subtitle: string; icon: React.ReactNode }> = [
+  { id: 'general', label: 'Основные', subtitle: 'Оформление и поиск', icon: <Globe2 size={17} /> },
+  { id: 'privacy', label: 'Приватность', subtitle: 'Защита и история', icon: <ShieldCheck size={17} /> },
+  { id: 'tabs', label: 'Вкладки', subtitle: 'Поведение браузера', icon: <Square size={17} /> },
+  { id: 'data', label: 'Данные', subtitle: 'Загрузки и очистка', icon: <Download size={17} /> },
+  { id: 'about', label: 'О браузере', subtitle: 'Возможности и горячие клавиши', icon: <Info size={17} /> },
+];
 
 interface SettingsPanelProps {
   settings: Settings;
   onChange: (settings: Settings) => void;
   onClearData: () => void;
+  onClearHistory: () => void;
+  onResetSettings: () => void;
+  onOpenDownloadsFolder: () => void;
+  onOpenIncognito: () => void;
+  onOpenPermissions: () => void;
+  currentUrl?: string | null;
+  desktop: boolean;
+  defaultTab?: SettingsTab;
 }
 
-export function SettingsPanel({ settings, onChange, onClearData }: SettingsPanelProps) {
+export function SettingsPanel({
+  settings,
+  onChange,
+  onClearData,
+  onClearHistory,
+  onResetSettings,
+  onOpenDownloadsFolder,
+  onOpenIncognito,
+  onOpenPermissions,
+  currentUrl,
+  desktop,
+  defaultTab = 'general',
+}: SettingsPanelProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(defaultTab);
+  const active = SETTINGS_TABS.find((tab) => tab.id === activeTab) || SETTINGS_TABS[0];
+  const shortcuts = settings.shortcuts || DEFAULT_SHORTCUTS;
+  const exceptions = settings.adBlockExceptions || [];
+  const currentSite = siteHostname(currentUrl);
+  const toggleException = () => {
+    if (!currentSite) return;
+    const next = exceptions.includes(currentSite) ? exceptions.filter((site) => site !== currentSite) : [...exceptions, currentSite];
+    onChange({ ...settings, adBlockExceptions: next });
+  };
   return (
-    <div className="panel-body settings-body">
-      <PanelHeader icon={<Globe2 size={20} />} title="Настройки" subtitle="Neogara под тебя" />
-      <section className="settings-section">
-        <div className="settings-label"><span>Оформление</span><small>Выбери комфортный свет</small></div>
-        <div className="theme-options">
-          <button className={settings.theme === 'dark' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'dark' })}><Moon size={17} /><span>Тёмная</span>{settings.theme === 'dark' && <Check size={14} />}</button>
-          <button className={settings.theme === 'light' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'light' })}><Sun size={17} /><span>Светлая</span>{settings.theme === 'light' && <Check size={14} />}</button>
-        </div>
-      </section>
-      <section className="settings-section">
-        <label className="settings-label" htmlFor="search-engine"><span>Поисковая система</span><small>Используется при вводе запроса</small></label>
-        <div className="select-wrap"><select id="search-engine" value={settings.searchEngine} onChange={(event) => onChange({ ...settings, searchEngine: event.target.value as Settings['searchEngine'] })}>{Object.entries(SEARCH_ENGINES).map(([value, engine]) => <option value={value} key={value}>{engine.label}</option>)}</select></div>
-      </section>
-      <section className="settings-section settings-toggles">
-        <label className="toggle-row"><span><strong>Панель закладок</strong><small>Показывать сохранённые сайты под адресной строкой</small></span><input type="checkbox" checked={settings.showBookmarksBar} onChange={(event) => onChange({ ...settings, showBookmarksBar: event.target.checked })} /><i /></label>
-        <label className="toggle-row"><span><strong>Ссылки в новой вкладке</strong><small>Открывать ссылки из страниц отдельной вкладкой</small></span><input type="checkbox" checked={settings.openLinksInNewTab} onChange={(event) => onChange({ ...settings, openLinksInNewTab: event.target.checked })} /><i /></label>
-      </section>
-      <section className="settings-section danger-zone"><div className="settings-label"><span>Личные данные</span><small>История и закладки хранятся локально</small></div><button className="danger-button" onClick={onClearData}><Trash2 size={15} /> Очистить историю и закладки</button></section>
-      <div className="settings-about"><span className="about-logo">N</span><div><strong>Neogara</strong><span>Версия 0.1 · сделано для скорости</span></div></div>
+    <div className="settings-body settings-layout">
+      <nav className="settings-nav" aria-label="Разделы настроек">
+        {SETTINGS_TABS.map((tab) => (
+          <button type="button" key={tab.id} className={`settings-nav-button ${activeTab === tab.id ? 'active' : ''}`} aria-current={activeTab === tab.id ? 'page' : undefined} onClick={() => setActiveTab(tab.id)}>{tab.icon}<span>{tab.label}</span></button>
+        ))}
+      </nav>
+      <div className="settings-content">
+        <PanelHeader icon={active.icon} title={active.label} subtitle={active.subtitle} />
+
+        {activeTab === 'general' && <>
+          <SettingsGroup title="Оформление" description="Выбери тему или используй системные настройки">
+            <div className="theme-options theme-options-three">
+              <button type="button" className={settings.theme === 'dark' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'dark' })}><Moon size={17} /><span>Тёмная</span>{settings.theme === 'dark' && <Check size={14} />}</button>
+              <button type="button" className={settings.theme === 'light' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'light' })}><Sun size={17} /><span>Светлая</span>{settings.theme === 'light' && <Check size={14} />}</button>
+              <button type="button" className={settings.theme === 'system' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'system' })}><Monitor size={17} /><span>Системная</span>{settings.theme === 'system' && <Check size={14} />}</button>
+            </div>
+          </SettingsGroup>
+          <SettingsGroup title="Поисковая система" description="Используется при вводе запроса в адресной строке">
+            <div className="select-wrap"><select id="search-engine" value={settings.searchEngine} onChange={(event) => onChange({ ...settings, searchEngine: event.target.value as Settings['searchEngine'] })}>{Object.entries(SEARCH_ENGINES).map(([value, engine]) => <option value={value} key={value}>{engine.label}</option>)}</select></div>
+          </SettingsGroup>
+        </>}
+
+        {activeTab === 'privacy' && <>
+          <SettingsGroup title="Защита" description="Блокировка рекламы и контроль сохранения посещений">
+            <div className="settings-toggles">
+              <SettingsToggle title="Блокировщик рекламы" description={desktop ? 'Списки Brave, EasyList и uBlock Origin в desktop-версии' : 'Доступно в desktop-версии; веб-превью ограничено iframe'} checked={settings.adBlocker} disabled={!desktop} onChange={(adBlocker) => onChange({ ...settings, adBlocker })} />
+              <SettingsToggle title="Сохранять историю" description="Записывать посещённые сайты на этом устройстве" checked={settings.saveHistory} onChange={(saveHistory) => onChange({ ...settings, saveHistory })} />
+            </div>
+          </SettingsGroup>
+          <SettingsGroup title="Исключения блокировщика" description="Разрешить содержимое текущего сайта">
+            {currentSite ? <button type="button" className="secondary-button" disabled={!desktop} onClick={toggleException}>{exceptions.includes(currentSite) ? 'Убрать исключение' : `Разрешить ${currentSite}`}</button> : <p className="settings-note">Открой сайт, чтобы добавить исключение.</p>}
+            {exceptions.length > 0 && <div className="exception-list">{exceptions.map((site) => <span key={site}>{site}<button type="button" className="icon-button subtle" onClick={() => onChange({ ...settings, adBlockExceptions: exceptions.filter((item) => item !== site) })} aria-label={`Убрать исключение ${site}`}><X size={12} /></button></span>)}</div>}
+            {!desktop && <p className="settings-note">Исключения применяются в desktop-версии.</p>}
+          </SettingsGroup>
+          <SettingsGroup title="Локальные данные" description="История и разрешения хранятся только на этом устройстве">
+            <div className="settings-actions"><button type="button" className="secondary-button" onClick={onOpenPermissions}><ShieldCheck size={15} /> Разрешения сайтов</button><button type="button" className="secondary-button" onClick={onClearHistory}><Trash2 size={15} /> Очистить историю</button></div>
+          </SettingsGroup>
+        </>}
+
+        {activeTab === 'tabs' && <SettingsGroup title="Вкладки и ссылки" description="Настройте поведение браузера при работе с вкладками">
+          <div className="settings-toggles">
+            <SettingsToggle title="Восстанавливать вкладки" description="Открывать сохранённые вкладки после перезапуска" checked={settings.restoreTabs} onChange={(restoreTabs) => onChange({ ...settings, restoreTabs })} />
+            <SettingsToggle title="Ссылки в новой вкладке" description="Открывать ссылки из страниц отдельной вкладкой" checked={settings.openLinksInNewTab} onChange={(openLinksInNewTab) => onChange({ ...settings, openLinksInNewTab })} />
+            <SettingsToggle title="Панель закладок" description="Показывать сохранённые сайты под адресной строкой" checked={settings.showBookmarksBar} onChange={(showBookmarksBar) => onChange({ ...settings, showBookmarksBar })} />
+          </div>
+          <p className="settings-note">Правый клик по вкладке открывает закрепление и группы. Поиск по вкладкам: {shortcutLabel(shortcuts.tabSearch)}.</p>
+          <div className="settings-actions settings-incognito-action"><button type="button" className="secondary-button" disabled={!desktop} onClick={onOpenIncognito}><EyeOff size={15} /> Открыть инкогнито-вкладку</button></div>
+          <p className="settings-note">{desktop ? 'Приватные вкладки не сохраняют историю, вкладки и данные cookie-сессии.' : 'Инкогнито доступно в desktop-версии; веб-превью не изолирует cookies.'}</p>
+        </SettingsGroup>}
+
+        {activeTab === 'data' && <>
+          <SettingsGroup title="Загрузки" description="Файлы сохраняются в системную папку «Загрузки»">
+            <div className="settings-actions"><button type="button" className="secondary-button" disabled={!desktop} onClick={onOpenDownloadsFolder}><FolderOpen size={15} /> Открыть папку загрузок</button></div>
+            {!desktop && <p className="settings-note">Открытие системной папки доступно в desktop-версии.</p>}
+          </SettingsGroup>
+          <SettingsGroup title="Сброс и очистка" description="Управление настройками и локальными данными">
+            <div className="settings-actions"><button type="button" className="secondary-button" onClick={onResetSettings}><RotateCcw size={15} /> Сбросить настройки</button><button type="button" className="danger-button" onClick={onClearData}><Trash2 size={15} /> Очистить историю и закладки</button></div>
+          </SettingsGroup>
+        </>}
+
+        {activeTab === 'about' && <>
+          <SettingsGroup title="Горячие клавиши" description="Нажми на комбинацию, чтобы изменить её">
+            <div className="shortcut-list">{SHORTCUT_ACTIONS.map((action) => <ShortcutEditor key={action} action={action} value={shortcuts[action]} onChange={(value) => onChange({ ...settings, shortcuts: { ...shortcuts, [action]: value } })} />)}</div>
+            <div className="settings-actions shortcut-reset"><button type="button" className="secondary-button" onClick={() => onChange({ ...settings, shortcuts: { ...DEFAULT_SHORTCUTS } })}><RotateCcw size={14} /> Сбросить все горячие клавиши</button></div>
+          </SettingsGroup>
+          <div className="settings-about"><span className="about-logo">N</span><div><strong>Neogara</strong><span>Версия 0.1 · быстрый браузер с локальными данными</span></div></div>
+        </>}
+      </div>
     </div>
   );
 }

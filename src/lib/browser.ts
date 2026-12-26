@@ -31,7 +31,7 @@ export function isWebUrl(value: string): boolean {
 }
 
 /** Turns either a search phrase or a URL into a safe web address. */
-export function resolveAddress(input: string, engine: SearchEngine = 'yandex'): string | null {
+export function resolveAddress(input: string, engine: SearchEngine = 'brave'): string | null {
   const value = input.trim();
   if (!value) return null;
 

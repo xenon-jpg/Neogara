@@ -15,9 +15,13 @@ describe('resolveAddress', () => {
     expect(resolveAddress('как работает rust', 'google')).toBe(`https://www.google.com/search?q=${encodeURIComponent('как работает rust')}`);
   });
 
+  it('uses Brave Search when no engine is selected', () => {
+    expect(resolveAddress('как работает rust')).toBe(`https://search.brave.com/search?q=${encodeURIComponent('как работает rust')}`);
+  });
+
   it('supports local IP addresses and ordinary colon-containing searches', () => {
     expect(resolveAddress('127.0.0.1:8080')).toBe('https://127.0.0.1:8080/');
-    expect(resolveAddress('what: is Rust?')).toBe(`https://yandex.ru/search/?text=${encodeURIComponent('what: is Rust?')}`);
+    expect(resolveAddress('what: is Rust?', 'yandex')).toBe(`https://yandex.ru/search/?text=${encodeURIComponent('what: is Rust?')}`);
   });
 
   it('rejects empty and unsupported protocol input', () => {
