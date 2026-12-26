@@ -30,6 +30,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
       - name: Check Rust shell
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+        run: |
+          set +e
+          cargo check --manifest-path src-tauri/Cargo.toml > /tmp/neogara-cargo-check.log 2>&1
+          status=$?
+          cat /tmp/neogara-cargo-check.log
+          if [ "$status" -ne 0 ]; then
+            grep -E '^(error|  -->|   -->|   =|For more information)' /tmp/neogara-cargo-check.log \
+              | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/'
+          fi
+          exit "$status"
       - name: Test Rust shell
         run: cargo test --manifest-path src-tauri/Cargo.toml
