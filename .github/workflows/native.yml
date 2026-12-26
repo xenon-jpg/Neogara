@@ -33,7 +33,7 @@ jobs:
       - name: Check Rust shell
         run: |
           set +e
-          cargo check --message-format=json --manifest-path src-tauri/Cargo.toml > /tmp/neogara-cargo-check.jsonl 2>&1
+          cargo check --quiet --message-format=json --manifest-path src-tauri/Cargo.toml > /tmp/neogara-cargo-check.jsonl 2>&1
           status=$?
           if [ "$status" -ne 0 ]; then
             python3 scripts/cargo_diagnostics.py /tmp/neogara-cargo-check.jsonl
