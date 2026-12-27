@@ -212,8 +212,8 @@ pub(crate) fn spawn_auto_update(app: &AppHandle) {
                         let builder =
                             builder.configure_client(|client| client.timeout(REQUEST_TIMEOUT));
                         match authorization_header(token.as_deref()) {
-                            Some(header) => builder.and_then(|b| b.header("Authorization", header)),
-                            None => builder,
+                            Some(header) => builder.header("Authorization", header),
+                            None => Ok(builder),
                         }
                     })
                     .and_then(|builder| builder.build())
