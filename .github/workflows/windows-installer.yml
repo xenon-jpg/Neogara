@@ -30,20 +30,106 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Build frontend
         run: npm run build
+      - name: Check Electron updater signing key
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          ELECTRON_BUILDER_UPDATE_SIGN_KEY: ${{ secrets.ELECTRON_BUILDER_UPDATE_SIGN_KEY }}
+        run: |
+          if [ -z "$ELECTRON_BUILDER_UPDATE_SIGN_KEY" ]; then
+            echo "::error::ELECTRON_BUILDER_UPDATE_SIGN_KEY is required for a signed update release"
+            exit 1
+          fi
       - name: Build NSIS installer
+        env:
+          ELECTRON_BUILDER_UPDATE_SIGN_KEY: ${{ secrets.ELECTRON_BUILDER_UPDATE_SIGN_KEY }}
         run: npm run dist:win
-      - name: Upload installer artifact
+      - name: Verify signed Electron update metadata
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f release/latest.yml
+          grep -Eq '^(signature|signatures):' release/latest.yml
+          find release -maxdepth 1 -type f -name '*.blockmap' -print -quit | grep -q .
+      - name: Upload installer and updater artifacts
         uses: actions/upload-artifact@v4
         with:
           name: neogara-windows-x64
-          path: release/*.exe
+          path: |
+            release/*.exe
+            release/*.yml
+            release/*.blockmap
           if-no-files-found: error
           retention-days: 14
+
+  tauri-release:
+    name: Build and publish Tauri updater release
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.2
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri dependencies
+        run: npm ci --no-audit --no-fund
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      - name: Check Tauri updater signing key
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for signed Tauri updates"
+            exit 1
+          fi
+      - name: Inspect release draft state
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release_tag must look like v0.1.0"
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')"
+            echo "draft=$draft" >> "$GITHUB_OUTPUT"
+          else
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ inputs.release_tag }}
+          releaseName: "Neogara ${{ inputs.release_tag }}"
+          releaseBody: "Windows x64 Electron and Tauri installers. CI installers are unsigned; updater manifests are signed."
+          releaseCommitish: ${{ github.sha }}
+          releaseDraft: ${{ steps.release.outputs.draft }}
+          prerelease: false
+          args: "--bundles nsis"
+          updaterJsonPreferNsis: true
+          uploadUpdaterJson: true
+          uploadUpdaterSignatures: true
+          releaseAssetNamePattern: "Neogara-Tauri-Setup-[version]-[arch].[ext]"
 
   publish:
     name: Publish GitHub Release
     if: github.event_name == 'workflow_dispatch'
-    needs: build
+    needs: [build, tauri-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,16 +150,27 @@ jobs:
             echo "::error::release_tag must look like v0.1.0"
             exit 1
           fi
-          mapfile -t installers < <(find release -type f -name '*.exe' -print)
-          if (( ${#installers[@]} == 0 )); then
-            echo "::error::No Windows installer artifact was downloaded"
+          mapfile -t assets < <(find release -type f -print | sort)
+          if (( ${#assets[@]} == 0 )); then
+            echo "::error::No Windows installer artifacts were downloaded"
+            exit 1
+          fi
+          if ! find release -type f -name '*.exe' -print -quit | grep -q .; then
+            echo "::error::No Windows installer was downloaded"
+            exit 1
+          fi
+          if ! find release -type f -name 'latest.yml' -print -quit | grep -q .; then
+            echo "::error::Electron updater metadata was not downloaded"
             exit 1
           fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${installers[@]}" --clobber
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
           else
-            gh release create "$RELEASE_TAG" "${installers[@]}" \
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
               --target "$GITHUB_SHA" \
               --title "Neogara $RELEASE_TAG" \
-              --notes "Windows x64 installer for Neogara $RELEASE_TAG. This CI build is unsigned."
+              --notes "Windows x64 Electron and Tauri installers. CI installers are unsigned; updater manifests are signed."
           fi
+          # tauri-action creates a new release as a draft so both shells can
+          # finish uploading before the release becomes visible.
+          gh release edit "$RELEASE_TAG" --draft=false

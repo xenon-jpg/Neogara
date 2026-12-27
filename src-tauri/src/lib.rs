@@ -1,4 +1,5 @@
 mod browser;
+mod updater;
 
 use browser::{
     clear_incognito, create_browser_webview, destroy_browser_webview, go_back_browser_webview,
@@ -128,11 +129,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            let handle = app.handle();
+            let handle = app.handle().clone();
             let state = browser::BrowserState::new(&handle)
                 .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
             app.manage(state);
+            updater::spawn_auto_update(&handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

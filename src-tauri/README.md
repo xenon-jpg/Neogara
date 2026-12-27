@@ -4,7 +4,7 @@ This directory contains the Tauri v2 native shell. The React/TypeScript interfac
 
 ## Run and validate
 
-Install Rust/Cargo and the platform Tauri prerequisites, then run from the repository root:
+Install Rust/Cargo **1.94 or newer** (the project's declared `rust-version`) and the platform Tauri prerequisites, then run from the repository root:
 
 ```bash
 npm run tauri:dev
@@ -22,6 +22,8 @@ Rust commands create and destroy child webviews, position/show/hide them, naviga
 Normal tabs use a shared application data directory. Incognito tabs use a separate process-specific data directory and native incognito mode where the platform supports it; on platforms without native incognito support this is an isolated temporary profile, not an in-memory Electron session. Closing the last private tab requests browsing-data cleanup and removes that temporary directory on a best-effort basis.
 
 The window commands also provide validated HTTP(S) external links, opening the system downloads folder, and native save-file export. Native downloads report started/finished events and use a safe filename in the system Downloads directory.
+
+The updater runs entirely in the Rust process. Release builds resolve the latest release and its `latest.json` through the authenticated GitHub asset API after startup and every six hours, then download and verify the signed NSIS package before installation. Only GitHub asset API URLs are allowed to receive the runtime token; development builds skip update requests. `NEOGARA_GITHUB_TOKEN` (or `GH_TOKEN`/`GITHUB_TOKEN`) is read only from the native process environment; it is never sent to React. See the repository README for token and signing-key setup and the first manual updater-enabled release requirement.
 
 ## Compatibility boundary
 

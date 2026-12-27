@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, session, shell, webContents, dialog } = req
 const path = require('node:path');
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
+const { startElectronAutoUpdate } = require('./updater.cjs');
 
 // The Electron blocker wrapper disables Chromium's security warnings as a
 // side effect. Keep the host setting unchanged; context isolation stays on.
@@ -25,6 +26,7 @@ let adBlockerEnabled = true;
 let adBlockExceptions = [];
 let sitePermissions = {};
 let permissionRendererReady = false;
+let autoUpdateController;
 const activeDownloads = new Map();
 const pendingPermissions = new Map();
 
@@ -486,6 +488,11 @@ app.whenReady().then(() => {
 
   void initializeAdBlocker();
   createWindow();
+  startElectronAutoUpdate({ app }).then((controller) => {
+    autoUpdateController = controller;
+  }).catch(() => {
+    console.warn('Neogara updater could not start');
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -493,6 +500,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  autoUpdateController?.stop?.();
   cancelPendingPermissions();
   void clearIncognitoData().catch(() => {});
 });
