@@ -1,0 +1,31 @@
+appId: com.neogara.browser
+productName: Neogara
+directories:
+  output: release
+fileOptions:
+  files:
+    - dist/**/*
+    - electron/main.cjs
+    - electron/preload.cjs
+    - package.json
+    # electron-builder includes only production dependencies from this pattern.
+    - node_modules/**/*
+nativeModules:
+  # The app has no native production modules; avoid a host-specific rebuild.
+  npmRebuild: false
+artifactName: "Neogara-Setup-${version}-${arch}.${ext}"
+win:
+  icon: src-tauri/icons/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Neogara
+  installerIcon: src-tauri/icons/icon.ico
+  uninstallerIcon: src-tauri/icons/icon.ico
