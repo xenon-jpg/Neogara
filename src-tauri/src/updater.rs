@@ -11,6 +11,7 @@ const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/xenon-jpg/Neogara
 const GITHUB_ASSET_PATH_PREFIX: &str = "/repos/xenon-jpg/Neogara/releases/assets/";
 const INITIAL_DELAY: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn token_from(get: impl Fn(&str) -> Option<String>) -> Option<String> {
     for name in TOKEN_VARIABLES {
@@ -48,11 +49,14 @@ struct GitHubAsset {
 /// copied from an untrusted manifest.
 fn github_asset_url(value: &str) -> Option<Url> {
     let url = Url::parse(value).ok()?;
+    let asset_id = url.path().strip_prefix(GITHUB_ASSET_PATH_PREFIX)?;
     if url.scheme() != "https"
         || url.host_str() != Some("api.github.com")
         || url.port_or_known_default() != Some(443)
-        || !url.path().starts_with(GITHUB_ASSET_PATH_PREFIX)
-        || url.path().len() == GITHUB_ASSET_PATH_PREFIX.len()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || asset_id.is_empty()
+        || !asset_id.bytes().all(|byte| byte.is_ascii_digit())
         || url.query().is_some()
         || url.fragment().is_some()
     {
@@ -101,7 +105,7 @@ fn http_client() -> Result<reqwest::Client, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .user_agent("neogara-updater")
-        .timeout(Duration::from_secs(30))
+        .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|error| format!("Could not create update HTTP client: {error}"))
 }
@@ -181,9 +185,16 @@ pub(crate) fn spawn_auto_update(app: &AppHandle) {
                 let (manifest_url, manifest) = latest_manifest(&token).await?;
                 let updater = app
                     .updater_builder()
-                    .timeout(Duration::from_secs(30))
+                    .timeout(REQUEST_TIMEOUT)
                     .endpoints(vec![manifest_url])
-                    .and_then(|builder| builder.header("Authorization", authorization(&token)))
+                    .and_then(|builder| {
+                        // restore_update intentionally drops the builder's
+                        // timeout from the restored Update. Apply the same
+                        // bound in the client used for its download too.
+                        builder
+                            .configure_client(|client| client.timeout(REQUEST_TIMEOUT))
+                            .header("Authorization", authorization(&token))
+                    })
                     .and_then(|builder| builder.build())
                     .map_err(|error| error.to_string())?;
                 // Fetching the manifest ourselves avoids the plugin's JSON
@@ -279,6 +290,10 @@ mod tests {
         )
         .is_none());
         assert!(github_asset_url("http://api.github.com/repos/xenon-jpg/Neogara/releases/assets/123").is_none());
+        assert!(github_asset_url("https://user@api.github.com/repos/xenon-jpg/Neogara/releases/assets/123").is_none());
+        assert!(github_asset_url("https://api.github.com/repos/xenon-jpg/Neogara/releases/assets/123/other").is_none());
+        assert!(github_asset_url("https://api.github.com/repos/xenon-jpg/Neogara/releases/assets/not-a-number").is_none());
+        assert!(github_asset_url("https://api.github.com/repos/xenon-jpg/Neogara/releases/assets/123?token=secret").is_none());
     }
 
     #[test]

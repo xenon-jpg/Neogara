@@ -67,6 +67,32 @@ jobs:
             type: 'spki',
             format: 'pem',
           }).toString();
+          const yaml = require('js-yaml');
+          const updateConfigPath = 'release/win-unpacked/resources/app-update.yml';
+          if (!fs.existsSync(updateConfigPath)) {
+            throw new Error(`Missing ${updateConfigPath}; the installed app would have no update feed`);
+          }
+          const updateConfig = yaml.load(fs.readFileSync(updateConfigPath, 'utf8'));
+          if (updateConfig?.provider !== 'github' || updateConfig?.owner !== 'xenon-jpg' || updateConfig?.repo !== 'Neogara' || updateConfig?.private !== true) {
+            throw new Error('app-update.yml does not select the private GitHub provider');
+          }
+          if (updateConfig?.verifyUpdateCodeSignature !== false) {
+            throw new Error('app-update.yml must explicitly disable Authenticode verification for unsigned CI installers');
+          }
+          if (typeof updateConfig?.updateManifestPublicKey !== 'string' || updateConfig.updateManifestPublicKey.trim() !== publicKey.trim()) {
+            throw new Error('app-update.yml does not embed the public key matching the release signing secret');
+          }
+          const assertNoCredentials = (value) => {
+            if (Array.isArray(value)) return value.forEach(assertNoCredentials);
+            if (value == null || typeof value !== 'object') return;
+            for (const [key, child] of Object.entries(value)) {
+              if (['token', 'authorization', 'requestheaders'].includes(key.toLowerCase())) {
+                throw new Error(`app-update.yml contains a credential field: ${key}`);
+              }
+              assertNoCredentials(child);
+            }
+          };
+          assertNoCredentials(updateConfig);
           fs.writeFileSync(process.env.VERIFY_CONFIG, JSON.stringify({
             directories: { output: 'release' },
             updateManifest: { publicKey },
@@ -125,7 +151,11 @@ jobs:
           fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')"
-            echo "draft=$draft" >> "$GITHUB_OUTPUT"
+            if [[ "$draft" != true ]]; then
+              echo "::error::Release $RELEASE_TAG is already published. Use a new release tag instead of modifying it."
+              exit 1
+            fi
+            echo "draft=true" >> "$GITHUB_OUTPUT"
           else
             echo "draft=true" >> "$GITHUB_OUTPUT"
           fi
@@ -171,6 +201,15 @@ jobs:
             echo "::error::release_tag must look like v0.1.0"
             exit 1
           fi
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::The draft release $RELEASE_TAG was not created by the Tauri job"
+            exit 1
+          fi
+          draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')"
+          if [[ "$draft" != true ]]; then
+            echo "::error::Refusing to modify the published release $RELEASE_TAG"
+            exit 1
+          fi
           mapfile -t assets < <(find release -type f -print | sort)
           if (( ${#assets[@]} == 0 )); then
             echo "::error::No Windows installer artifacts were downloaded"
@@ -184,14 +223,8 @@ jobs:
             echo "::error::Electron updater metadata was not downloaded"
             exit 1
           fi
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-          else
-            gh release create "$RELEASE_TAG" "${assets[@]}" \
-              --target "$GITHUB_SHA" \
-              --title "Neogara $RELEASE_TAG" \
-              --notes "Windows x64 Electron and Tauri installers. CI installers are unsigned; updater manifests are signed."
-          fi
-          # tauri-action creates a new release as a draft so both shells can
-          # finish uploading before the release becomes visible.
+          # The release is still a draft, so a failed asset replacement does
+          # not expose a partially updated published release. A later run can
+          # retry the draft; published tags are deliberately not reusable.
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
           gh release edit "$RELEASE_TAG" --draft=false

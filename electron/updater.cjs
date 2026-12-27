@@ -25,6 +25,41 @@ function redactToken(value, token) {
   return token ? message.split(token).join('[redacted]') : message;
 }
 
+function redactLogValue(value, token) {
+  if (value instanceof Error) {
+    const copy = new Error(redactToken(value.message, token));
+    if (value.stack) copy.stack = redactToken(value.stack, token);
+    return copy;
+  }
+  if (typeof value === 'string') return redactToken(value, token);
+  if (value != null && typeof value === 'object') {
+    try {
+      return JSON.parse(redactToken(JSON.stringify(value), token));
+    } catch {
+      // Circular values and values without a useful JSON representation must
+      // not bypass redaction when a logger prints them.
+      return redactToken(String(value), token);
+    }
+  }
+  return value;
+}
+
+function createRedactingLogger(logger, token) {
+  const wrap = (method) => (...args) => {
+    logger[method]?.(...args.map((value) => redactLogValue(value, token)));
+  };
+  const result = {
+    info: wrap('info'),
+    warn: wrap('warn'),
+    error: wrap('error'),
+  };
+  if (typeof logger.debug === 'function') result.debug = wrap('debug');
+  // Preserve the shape expected by loggers such as electron-log. The
+  // transports object is not a message and is never logged by us.
+  if (logger.transports != null) result.transports = logger.transports;
+  return result;
+}
+
 function configureAutoUpdater(autoUpdater, logger, token = '') {
   autoUpdater.autoDownload = true;
   // The downloaded NSIS installer is applied on the normal application exit.
@@ -32,12 +67,21 @@ function configureAutoUpdater(autoUpdater, logger, token = '') {
   autoUpdater.allowDowngrade = false;
   autoUpdater.allowPrerelease = false;
   autoUpdater.allowInsecureFeed = false;
+  // PrivateGitHubProvider resolves assets by API ID, not by a filename in the
+  // URL. Its derived blockmap URL is therefore not a release asset URL. Use a
+  // full, checksum-verified download instead of requesting a bogus blockmap.
+  autoUpdater.disableDifferentialDownload = true;
   autoUpdater.crossOriginHeaders = allowedCrossOriginHeaders;
+  // AppUpdater installs its own error listener before this helper runs. Wrap
+  // the logger as well as our listener so that listener cannot print a token
+  // contained in an error stack or request diagnostic.
+  const safeLogger = createRedactingLogger(logger, token);
+  autoUpdater.logger = safeLogger;
   autoUpdater.on('error', (error) => {
-    logger.error(`Neogara update error: ${redactToken(error, token)}`);
+    safeLogger.error(`Neogara update error: ${redactToken(error, token)}`);
   });
   autoUpdater.on('update-downloaded', (info) => {
-    logger.info(`Neogara update ${info?.version || ''} downloaded; it will be installed on exit`);
+    safeLogger.info(`Neogara update ${info?.version || ''} downloaded; it will be installed on exit`);
   });
 }
 
@@ -123,6 +167,7 @@ module.exports = {
   DEFAULT_INITIAL_DELAY,
   allowedCrossOriginHeaders,
   configureAutoUpdater,
+  createRedactingLogger,
   getGithubToken,
   redactToken,
   startElectronAutoUpdate,

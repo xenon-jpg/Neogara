@@ -135,9 +135,11 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY --repo xenon-jpg/Neogara \
 
 Запустите **Actions → Windows installer → Run workflow** с `release_tag`, например `v0.2.0`. Release workflow требует оба signing secret, собирает Electron и Tauri NSIS installers, подписывает Electron `latest.yml` и Tauri update artifacts, и публикует manifest вместе с installer и blockmap. Tauri `latest.json` содержит подписи artifacts; отдельной подписи самого JSON не требуется. Для следующего update версия должна быть выше установленной: согласуйте `version` в `package.json`/lockfile, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml` с `release_tag`.
 
+Release собирается как draft и становится опубликованным только после загрузки обоих shells. Повторный запуск незавершённого draft разрешён; уже опубликованный tag нельзя перезаписать — используйте новый tag.
+
 **Важно:** существующий release `v0.1.0` не имеет updater feed и не может быть retrofitted с автоматическими updates. Первый updater-enabled build нужно установить вручную один раз; только следующие Releases будут обновляться автоматически.
 
-CI installers по-прежнему не подписаны Authenticode certificate, поэтому Windows SmartScreen может предупреждать. Electron update manifest подписан Ed25519; проверка Authenticode отключена только потому, что в CI нет certificate. Tauri проверяет minisign signature перед установкой. Локальная установка Windows и end-to-end install update этим workflow не доказаны.
+CI installers по-прежнему не подписаны Authenticode certificate, поэтому Windows SmartScreen может предупреждать. Electron update manifest подписан Ed25519; проверка Authenticode отключена только потому, что в CI нет certificate. Electron использует полный installer download с проверкой SHA-512: private GitHub provider резолвит assets по API ID, поэтому filename-based blockmap URL для него недействителен. Tauri проверяет minisign signature перед установкой. CI дополнительно проверяет, что `app-update.yml` содержит публичный trust key и не содержит runtime token. Локальная установка Windows и end-to-end install update этим workflow не доказаны.
 
 ## Тесты и сборка
 

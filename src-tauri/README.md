@@ -4,7 +4,7 @@ This directory contains the Tauri v2 native shell. The React/TypeScript interfac
 
 ## Run and validate
 
-Install Rust/Cargo **1.94 or newer** (the project's declared `rust-version`) and the platform Tauri prerequisites, then run from the repository root:
+Install Rust/Cargo **1.94 or newer** (the project's declared `rust-version`; the current `tauri-plugin-dialog` dependency also requires it) and the platform Tauri prerequisites, then run from the repository root:
 
 ```bash
 npm run tauri:dev
