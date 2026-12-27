@@ -2,7 +2,6 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   Check,
-  Clock3,
   Copy,
   Download,
   EllipsisVertical,
@@ -29,6 +28,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import packageJson from '../../package.json';
+import appIcon from '../../src-tauri/icons/icon.png';
 import { SEARCH_ENGINES, formatBytes, hostname } from '../lib/browser';
 import { siteHostname } from '../lib/permissions';
 import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_LABELS, findShortcutConflict, shortcutFromEvent, shortcutLabel } from '../lib/shortcuts';
@@ -239,9 +240,8 @@ function HistoryPanelInner({ entries, bookmarkedUrls, onNavigate, onOpenInNewTab
               );
             })}
           </section>
-        )) : <div className="panel-empty"><span><History size={25} /></span><h3>{query ? 'Ничего не найдено' : 'История пока пуста'}</h3><p>{query ? 'Попробуй другой запрос.' : 'Открывай сайты — Neogara бережно сохранит маршрут.'}</p></div>}
+        )) : <div className="panel-empty"><span><History size={25} /></span><h3>{query ? 'Ничего не найдено' : 'История пока пуста'}</h3><p>{query ? 'Попробуй другой запрос.' : 'Здесь появятся посещённые страницы.'}</p></div>}
       </div>
-      <div className="panel-footnote"><Clock3 size={13} /> Хранится только на этом устройстве</div>
     </div>
   );
 }
@@ -566,7 +566,7 @@ function SettingsPanelInner({
           <SettingsGroup title="Защита" description="Блокировка рекламы и контроль сохранения посещений">
             <div className="settings-toggles">
               <SettingsToggle title="Блокировщик рекламы" description={networkBlockingSupported ? 'Списки Brave, EasyList и uBlock Origin в desktop-версии' : desktop ? 'Полная блокировка запросов доступна в Electron; Tauri webview не перехватывает external requests' : 'Доступно в desktop-версии; веб-превью ограничено iframe'} checked={networkBlockingSupported && settings.adBlocker} disabled={!desktop || !networkBlockingSupported} onChange={(adBlocker) => onChange({ ...settings, adBlocker })} />
-              <SettingsToggle title="Сохранять историю" description={desktop ? 'Записывать посещённые сайты на этом устройстве' : 'В веб-превью сохраняются явно открытые адреса; внутреннюю навигацию iframe отследить нельзя'} checked={settings.saveHistory} onChange={(saveHistory) => onChange({ ...settings, saveHistory })} />
+              <SettingsToggle title="Сохранять историю" description={desktop ? 'Записывать посещённые страницы в историю' : 'В веб-превью сохраняются явно открытые адреса; внутреннюю навигацию iframe отследить нельзя'} checked={settings.saveHistory} onChange={(saveHistory) => onChange({ ...settings, saveHistory })} />
             </div>
           </SettingsGroup>
           <SettingsGroup title="Исключения блокировщика" description="Разрешить содержимое текущего сайта">
@@ -574,7 +574,7 @@ function SettingsPanelInner({
             {exceptions.length > 0 && <div className="exception-list">{exceptions.map((site) => <span key={site}>{site}<button type="button" className="icon-button subtle" disabled={!desktop || !networkBlockingSupported} onClick={() => onChange({ ...settings, adBlockExceptions: exceptions.filter((item) => item !== site) })} aria-label={`Убрать исключение ${site}`}><X size={12} /></button></span>)}</div>}
             {(!desktop || !networkBlockingSupported) && <p className="settings-note">{networkBlockingSupported ? 'Исключения применяются в desktop-версии.' : 'Исключения Ghostery доступны только в Electron.'}</p>}
           </SettingsGroup>
-          <SettingsGroup title="Локальные данные" description="История и разрешения хранятся только на этом устройстве">
+          <SettingsGroup title="История и разрешения" description="Настройки истории посещений и разрешений для сайтов">
             <div className="settings-actions"><button type="button" className="secondary-button" onClick={onOpenPermissions}><ShieldCheck size={15} /> Разрешения сайтов</button><button type="button" className="secondary-button" onClick={onClearHistory}><Trash2 size={15} /> Очистить историю</button></div>
           </SettingsGroup>
         </>}
@@ -600,7 +600,7 @@ function SettingsPanelInner({
             <p className="settings-note">{settings.downloadFolder || 'Сейчас файлы сохраняются в системную папку «Загрузки».'}</p>
             {!desktop && <p className="settings-note">Выбор и открытие папок доступны в desktop-версии.</p>}
           </SettingsGroup>
-          <SettingsGroup title="Сброс и очистка" description="Управление настройками и локальными данными">
+          <SettingsGroup title="Сброс и очистка" description="Сброс настроек, очистка истории и данных сайтов">
             <div className="settings-actions"><button type="button" className="secondary-button" onClick={onResetSettings}><RotateCcw size={15} /> Сбросить настройки</button><button type="button" className="danger-button" onClick={onClearData}><Trash2 size={15} /> Очистить историю и закладки</button></div>
             <div className="settings-actions data-clear-actions"><button type="button" className="danger-button" disabled={!desktop} onClick={onClearSiteData}><Trash2 size={15} /> Очистить cookies, кэш и данные сайтов</button></div>
             <p className="settings-note">Очистка native-данных не удаляет закладки и настройки. Текущая страница может сохранить данные в памяти до перезагрузки.</p>
@@ -612,7 +612,7 @@ function SettingsPanelInner({
             <div className="shortcut-list">{SHORTCUT_ACTIONS.map((action) => <ShortcutEditor key={action} action={action} value={shortcuts[action]} shortcuts={shortcuts} onChange={(value) => onChange({ ...settings, shortcuts: { ...shortcuts, [action]: value } })} />)}</div>
             <div className="settings-actions shortcut-reset"><button type="button" className="secondary-button" onClick={() => onChange({ ...settings, shortcuts: { ...DEFAULT_SHORTCUTS } })}><RotateCcw size={14} /> Сбросить все горячие клавиши</button></div>
           </SettingsGroup>
-          <div className="settings-about"><span className="about-logo">N</span><div><strong>Neogara</strong><span>Версия 0.1 · быстрый браузер с локальными данными</span></div></div>
+          <div className="settings-about"><img className="about-icon" src={appIcon} alt="" /><div><strong>Neogara</strong><span>Версия {packageJson.version}</span></div></div>
         </>}
       </div>
     </div>
