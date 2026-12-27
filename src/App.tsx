@@ -156,15 +156,21 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+const lastSerializedStorage = new Map<string, string>();
+
 function writeStorage(key: string, value: unknown): void {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    if (lastSerializedStorage.get(key) === serialized) return;
+    localStorage.setItem(key, serialized);
+    lastSerializedStorage.set(key, serialized);
   } catch {
     // The browser can still be used when storage is unavailable (private mode).
   }
 }
 
 function removeStorage(key: string): void {
+  lastSerializedStorage.delete(key);
   try {
     localStorage.removeItem(key);
   } catch {
@@ -671,6 +677,7 @@ export default function App() {
   const lastVisitRef = useRef(new Map<string, number>());
   const readerRequestRef = useRef(0);
   const promptedPermissionsRef = useRef(new Set<string>());
+  const downloadPendingRef = useRef(new Map<string, DownloadEntry>());
 
   const activeTab = useMemo(
     () => tabs.find((tab) => tab.id === activeTabId) || tabs[0],
@@ -769,23 +776,22 @@ export default function App() {
 
   const updateTab = useCallback((id: string, patch: Partial<Tab>) => {
     setTabs((current) => {
-      let changed = false;
-      const next = current.map((tab) => {
-        if (tab.id !== id) return tab;
-        // A native guest can emit one last event while React is replacing its
-        // tab with the internal settings page. Such an event must not turn the
-        // settings tab back into a web tab. Explicit navigation patches (Home)
-        // include internalPage and are allowed through.
-        if (isSettingsTab(tab) && !Object.prototype.hasOwnProperty.call(patch, 'internalPage')) return tab;
-        // Native events often repeat the current loading/title/history state.
-        // Keep the existing references in that case so unrelated consumers do
-        // not rerender and persistence effects do not rewrite storage.
-        const updated = mergeTabPatch(tab, patch);
-        if (updated === tab) return tab;
-        changed = true;
-        return updated;
-      });
-      return changed ? next : current;
+      const index = current.findIndex((tab) => tab.id === id);
+      if (index < 0) return current;
+      const tab = current[index];
+      // A native guest can emit one last event while React is replacing its
+      // tab with the internal settings page. Such an event must not turn the
+      // settings tab back into a web tab. Explicit navigation patches (Home)
+      // include internalPage and are allowed through.
+      if (isSettingsTab(tab) && !Object.prototype.hasOwnProperty.call(patch, 'internalPage')) return current;
+      // Native events often repeat the current loading/title/history state.
+      // Keep the existing references in that case so unrelated consumers do
+      // not rerender and persistence effects do not rewrite storage.
+      const updated = mergeTabPatch(tab, patch);
+      if (updated === tab) return current;
+      const next = current.slice();
+      next[index] = updated;
+      return next;
     });
   }, []);
 
@@ -990,6 +996,13 @@ export default function App() {
   const stableOpenTabMenu = useCallback((id: string, x: number, y: number) => {
     setTabMenu({ tabId: id, x, y });
   }, []);
+  const stableSelectTabFromSearch = useCallback((id: string) => {
+    setActiveTabId(id);
+    setTabSearchOpen(false);
+  }, []);
+  const stableCloseTabSearch = useCallback(() => {
+    setTabSearchOpen(false);
+  }, []);
 
   const closeTab = useCallback((id: string) => {
     const index = tabs.findIndex((tab) => tab.id === id);
@@ -1161,6 +1174,7 @@ export default function App() {
   }, [notify]);
 
   const removeDownload = useCallback((id: string) => {
+    downloadPendingRef.current.delete(id);
     setDownloads((current) => current.filter((download) => download.id !== id));
   }, []);
 
@@ -1246,6 +1260,27 @@ export default function App() {
   }, []);
   const stableOpenExternal = useCallback((url: string) => {
     void openExternalRef.current(url);
+  }, []);
+
+  // Stable panel callbacks keep memoized panels from rerendering on unrelated
+  // tab/chrome updates while still invoking the latest App handlers.
+  const toggleBookmarkRef = useRef(toggleBookmark);
+  const importBookmarksRef = useRef(importBookmarks);
+  const exportBookmarksRef = useRef(exportBookmarks);
+  toggleBookmarkRef.current = toggleBookmark;
+  importBookmarksRef.current = importBookmarks;
+  exportBookmarksRef.current = exportBookmarks;
+  const stableToggleBookmark = useCallback(() => {
+    toggleBookmarkRef.current();
+  }, []);
+  const stableImportBookmarks = useCallback((file: File) => {
+    void importBookmarksRef.current(file);
+  }, []);
+  const stableExportBookmarks = useCallback((format: 'json' | 'html') => {
+    void exportBookmarksRef.current(format);
+  }, []);
+  const removeBookmark = useCallback((id: string) => {
+    setBookmarks((current) => current.filter((bookmark) => bookmark.id !== id));
   }, []);
 
   const openDownloadsFolder = useCallback(async () => {
@@ -1409,18 +1444,54 @@ export default function App() {
   }, [activeTabId, activeTab?.url]);
   useEffect(() => {
     if (!window.neogara?.onDownload) return;
-    return window.neogara.onDownload((event: NeogaraDownloadEvent) => {
+    const pending = downloadPendingRef.current;
+    let frame: number | null = null;
+    const flush = () => {
+      frame = null;
+      if (!pending.size) return;
+      const batch = [...pending.values()];
+      pending.clear();
+      setDownloads((current) => {
+        let next = current;
+        for (const entry of batch) {
+          const index = next.findIndex((item) => item.id === entry.id);
+          if (index < 0) {
+            next = [entry, ...next];
+            continue;
+          }
+          const existing = next[index];
+          const keys = Object.keys(entry) as Array<keyof DownloadEntry>;
+          const unchanged = keys.length === Object.keys(existing).length
+            && keys.every((key) => Object.is(existing[key], entry[key]));
+          if (unchanged) continue;
+          if (next === current) next = next.slice();
+          next[index] = entry;
+        }
+        return next;
+      });
+    };
+    const schedule = () => {
+      if (frame !== null) return;
+      if (typeof requestAnimationFrame !== 'function') {
+        flush();
+        return;
+      }
+      frame = requestAnimationFrame(flush);
+    };
+    const removeListener = window.neogara.onDownload((event: NeogaraDownloadEvent) => {
       const { type: _type, incognito, ...entry } = event;
       if (incognito) return;
-      setDownloads((current) => {
-        const existing = current.find((item) => item.id === entry.id);
-        if (!existing) return [entry, ...current];
-        const keys = Object.keys(entry) as Array<keyof DownloadEntry>;
-        const unchanged = keys.length === Object.keys(existing).length
-          && keys.every((key) => Object.is(existing[key], entry[key]));
-        return unchanged ? current : current.map((item) => item.id === entry.id ? entry : item);
-      });
+      pending.set(entry.id, entry);
+      schedule();
     });
+    return () => {
+      if (frame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame);
+      }
+      frame = null;
+      pending.clear();
+      removeListener?.();
+    };
   }, []);
   useEffect(() => {
     if (!window.neogara?.onPermissionRequest) return;
@@ -1674,16 +1745,16 @@ export default function App() {
         <div className="panel-scrim" onClick={() => setPanel(null)}>
           <aside className="side-panel" onClick={(event) => event.stopPropagation()}>
             <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть панель"><X size={18} /></button>
-            {panel === 'history' && <HistoryPanel entries={history} onNavigate={(url) => navigate(url)} onClear={clearHistory} />}
+            {panel === 'history' && <HistoryPanel entries={history} onNavigate={stableNavigate} onClear={clearHistory} />}
             {panel === 'bookmarks' && <BookmarksPanel
               bookmarks={bookmarks}
               folders={bookmarkFolders}
               currentUrl={activeTab?.incognito ? null : (activeTab?.url || null)}
-              onNavigate={(url) => navigate(url)}
-              onRemove={(id) => setBookmarks((current) => current.filter((bookmark) => bookmark.id !== id))}
-              onAdd={toggleBookmark}
-              onImport={(file) => void importBookmarks(file)}
-              onExport={(format) => void exportBookmarks(format)}
+              onNavigate={stableNavigate}
+              onRemove={removeBookmark}
+              onAdd={stableToggleBookmark}
+              onImport={stableImportBookmarks}
+              onExport={stableExportBookmarks}
               onCreateFolder={createBookmarkFolder}
               onUpdateFolder={updateBookmarkFolder}
               onDeleteFolder={deleteBookmarkFolder}
@@ -1695,7 +1766,7 @@ export default function App() {
         </div>
       )}
 
-      {tabSearchOpen && <TabSearch tabs={orderedTabs} groups={tabGroups} activeTabId={activeTabId} onSelect={(id) => { setActiveTabId(id); setTabSearchOpen(false); }} onCloseTab={closeTab} onClose={() => setTabSearchOpen(false)} />}
+      {tabSearchOpen && <TabSearch tabs={orderedTabs} groups={tabGroups} activeTabId={activeTabId} onSelect={stableSelectTabFromSearch} onCloseTab={stableCloseTab} onClose={stableCloseTabSearch} />}
       {tabMenu && tabMenuTab && <TabContextMenu
         tab={tabMenuTab}
         groups={tabGroups}

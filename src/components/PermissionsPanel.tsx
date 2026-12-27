@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { ShieldCheck, Trash2 } from 'lucide-react';
 import { PanelHeader } from './Panels';
 import {
@@ -65,7 +65,7 @@ function PermissionRules({ site, rules, supported, desktop, onChange }: {
   );
 }
 
-export default function PermissionsPanel({
+function PermissionsPanelInner({
   currentUrl,
   permissions,
   defaultPermissions,
@@ -124,3 +124,5 @@ export default function PermissionsPanel({
     </div>
   );
 }
+
+export default memo(PermissionsPanelInner);

@@ -61,13 +61,17 @@ interface HistoryPanelProps {
   onClear: () => void;
 }
 
-export function HistoryPanel({ entries, onNavigate, onClear }: HistoryPanelProps) {
+function HistoryPanelInner({ entries, onNavigate, onClear }: HistoryPanelProps) {
   const [query, setQuery] = useState('');
+  const searchText = useMemo(
+    () => entries.map((entry) => `${entry.title} ${entry.url}`.toLowerCase()),
+    [entries],
+  );
   const filtered = useMemo(() => {
     const needle = query.toLowerCase();
     if (!needle) return entries;
-    return entries.filter((entry) => `${entry.title} ${entry.url}`.toLowerCase().includes(needle));
-  }, [entries, query]);
+    return entries.filter((_, index) => searchText[index].includes(needle));
+  }, [entries, query, searchText]);
   return (
     <div className="panel-body">
       <PanelHeader
@@ -91,6 +95,8 @@ export function HistoryPanel({ entries, onNavigate, onClear }: HistoryPanelProps
   );
 }
 
+export const HistoryPanel = memo(HistoryPanelInner);
+
 interface BookmarksPanelProps {
   bookmarks: BookmarkType[];
   folders: BookmarkFolder[];
@@ -106,7 +112,7 @@ interface BookmarksPanelProps {
   onMoveBookmark: (id: string, folderId?: string) => void;
 }
 
-export function BookmarksPanel({ bookmarks, folders, currentUrl, onNavigate, onRemove, onAdd, onImport, onExport, onCreateFolder, onUpdateFolder, onDeleteFolder, onMoveBookmark }: BookmarksPanelProps) {
+function BookmarksPanelInner({ bookmarks, folders, currentUrl, onNavigate, onRemove, onAdd, onImport, onExport, onCreateFolder, onUpdateFolder, onDeleteFolder, onMoveBookmark }: BookmarksPanelProps) {
   const [query, setQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState('all');
   const [folderName, setFolderName] = useState('');
@@ -118,13 +124,17 @@ export function BookmarksPanel({ bookmarks, folders, currentUrl, onNavigate, onR
   useEffect(() => {
     if (folderFilter !== 'all' && folderFilter !== 'unfiled' && !selectedFolder) setFolderFilter('all');
   }, [folderFilter, selectedFolder]);
+  const searchText = useMemo(
+    () => bookmarks.map((bookmark) => `${bookmark.title} ${bookmark.url}`.toLowerCase()),
+    [bookmarks],
+  );
   const filtered = useMemo(() => {
     const needle = query.toLowerCase();
-    return bookmarks.filter((bookmark) => {
+    return bookmarks.filter((bookmark, index) => {
       const inFolder = folderFilter === 'all' || (folderFilter === 'unfiled' ? !bookmark.folderId : bookmark.folderId === folderFilter);
-      return inFolder && `${bookmark.title} ${bookmark.url}`.toLowerCase().includes(needle);
+      return inFolder && searchText[index].includes(needle);
     });
-  }, [bookmarks, folderFilter, query]);
+  }, [bookmarks, folderFilter, query, searchText]);
   const unfiled = useMemo(() => bookmarks.filter((bookmark) => !bookmark.folderId).length, [bookmarks]);
   const folderOptions = useMemo(
     () => folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>),
@@ -168,6 +178,8 @@ export function BookmarksPanel({ bookmarks, folders, currentUrl, onNavigate, onR
   );
 }
 
+export const BookmarksPanel = memo(BookmarksPanelInner);
+
 interface DownloadsPanelProps {
   downloads: DownloadEntry[];
   onOpenFolder: () => void;
@@ -176,7 +188,7 @@ interface DownloadsPanelProps {
   desktop: boolean;
 }
 
-export function DownloadsPanel({ downloads, onOpenFolder, onControl, onRemove, desktop }: DownloadsPanelProps) {
+function DownloadsPanelInner({ downloads, onOpenFolder, onControl, onRemove, desktop }: DownloadsPanelProps) {
   return (
     <div className="panel-body">
       <PanelHeader
@@ -208,6 +220,8 @@ export function DownloadsPanel({ downloads, onOpenFolder, onControl, onRemove, d
     </div>
   );
 }
+
+export const DownloadsPanel = memo(DownloadsPanelInner);
 
 interface SettingsGroupProps {
   title: string;

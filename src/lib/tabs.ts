@@ -25,7 +25,10 @@ export function normalizeTabGroups(value: unknown): TabGroup[] {
 
 /** Pinned tabs stay at the front without changing the underlying tab order. */
 export function orderTabs(tabs: Tab[]): Tab[] {
-  return [...tabs.filter((tab) => tab.pinned), ...tabs.filter((tab) => !tab.pinned)];
+  const pinned: Tab[] = [];
+  const unpinned: Tab[] = [];
+  for (const tab of tabs) (tab.pinned ? pinned : unpinned).push(tab);
+  return [...pinned, ...unpinned];
 }
 
 /** Apply a native/UI patch without invalidating state for duplicate events. */
