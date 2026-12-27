@@ -124,7 +124,7 @@ jobs:
           updaterJsonPreferNsis: true
           uploadUpdaterJson: true
           uploadUpdaterSignatures: true
-          releaseAssetNamePattern: "Neogara-Tauri-Setup-[version]-[arch].[ext]"
+          releaseAssetNamePattern: "Neogara-Tauri-Setup-[version]-[arch][ext]"
 
   publish:
     name: Publish GitHub Release
