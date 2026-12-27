@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -59,7 +59,7 @@ import {
 } from './lib/permissions';
 import { createDefaultSettings, normalizeHomePageUrl, normalizeSettings } from './lib/settings';
 import { SHORTCUT_ACTIONS, matchesShortcut, shortcutLabel } from './lib/shortcuts';
-import { normalizeTabGroups, orderTabs } from './lib/tabs';
+import { mergeTabPatch, normalizeTabGroups, orderTabs } from './lib/tabs';
 import { TauriWebviewHandle } from './lib/tauriWebview';
 import type {
   Bookmark,
@@ -253,7 +253,7 @@ interface WebviewTabProps {
   onUpdate: (id: string, patch: Partial<Tab>) => void;
   onVisit: (url: string, title?: string, incognito?: boolean) => void;
   onNewTab: (url: string, incognito?: boolean) => void;
-  onNavigate: (url: string) => void;
+  onNavigate: (url: string, id: string) => void;
   openInNewTab: boolean;
 }
 
@@ -286,7 +286,7 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
     const openWindow = (url: string, forceNewTab = false) => {
       if (!isWebUrl(url)) return;
       if (forceNewTab || handlers.current.openInNewTab) handlers.current.onNewTab(url, Boolean(tab.incognito));
-      else handlers.current.onNavigate(url);
+      else handlers.current.onNavigate(url, tab.id);
     };
     const openWindowEvent = (event: NeogaraOpenWindowEvent) => {
       try {
@@ -440,10 +440,12 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
     const removeOpenWindowListener = bridge.onOpenWindow?.((event) => {
       if (disposed || event.webContentsId !== tab.id || !isWebUrl(event.url)) return;
       if (event.forceNewTab || handlers.current.openInNewTab) handlers.current.onNewTab(event.url, Boolean(tab.incognito));
-      else handlers.current.onNavigate(event.url);
+      else handlers.current.onNavigate(event.url, tab.id);
     });
 
-    const syncBounds = () => {
+    let boundsFrame: number | null = null;
+    let lastSentBounds: NativeWebviewBounds | null = null;
+    const applyBounds = () => {
       if (disposed) return;
       const current = containerRef.current;
       const currentBridge = window.neogara;
@@ -455,7 +457,31 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
         width: Math.max(0, rect.width),
         height: Math.max(0, rect.height),
       };
+      // ResizeObserver can report the same geometry repeatedly; skip the
+      // native round-trip when nothing actually moved.
+      if (
+        lastSentBounds
+        && lastSentBounds.x === bounds.x
+        && lastSentBounds.y === bounds.y
+        && lastSentBounds.width === bounds.width
+        && lastSentBounds.height === bounds.height
+      ) return;
+      lastSentBounds = bounds;
       void currentBridge.setWebviewBounds(tab.id, bounds).catch(() => {});
+    };
+    const syncBounds = () => {
+      if (disposed) return;
+      // ResizeObserver and window resize can fire together. Coalesce them so
+      // a resize does not flood the serial native command queue.
+      if (typeof requestAnimationFrame !== 'function') {
+        applyBounds();
+        return;
+      }
+      if (boundsFrame !== null) return;
+      boundsFrame = requestAnimationFrame(() => {
+        boundsFrame = null;
+        applyBounds();
+      });
     };
 
     const create = async () => {
@@ -472,6 +498,14 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
           active: activeRef.current,
         });
         if (disposed) return;
+        // createWebview already placed the native view at rect; remember it so
+        // the first post-create sync does not repeat identical bounds.
+        lastSentBounds = {
+          x: rect.left,
+          y: rect.top,
+          width: Math.max(0, rect.width),
+          height: Math.max(0, rect.height),
+        };
         register(tab.id, handle);
         if (bridge.setWebviewActive) {
           await bridge.setWebviewActive(tab.id, activeRef.current).catch(() => {});
@@ -498,6 +532,10 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
 
     return () => {
       disposed = true;
+      if (boundsFrame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(boundsFrame);
+      }
+      boundsFrame = null;
       removeTabListener?.();
       removeOpenWindowListener?.();
       observer?.disconnect();
@@ -562,6 +600,49 @@ function IframeTab({ tab, active, onUpdate, onVisit }: {
   );
 }
 
+// Keep native guest components stable while unrelated chrome state changes.
+// Callbacks below use refs to the latest App handlers, so memoization does not
+// freeze navigation or history behavior.
+const MemoizedWebviewTab = memo(WebviewTab);
+const MemoizedTauriWebviewTab = memo(TauriWebviewTab);
+const MemoizedIframeTab = memo(IframeTab);
+const MemoizedStartPage = memo(StartPage);
+
+interface BrowserTabProps {
+  tab: Tab;
+  group?: TabGroup;
+  active: boolean;
+  onSelect: (id: string) => void;
+  onClose: (id: string) => void;
+  onOpenMenu: (id: string, x: number, y: number) => void;
+}
+
+// Identical markup/handlers to the inline tab strip item; memoization only
+// prevents unrelated chrome renders (e.g. address typing) from rebuilding
+// every tab button.
+function BrowserTab({ tab, group, active, onSelect, onClose, onOpenMenu }: BrowserTabProps) {
+  return (
+    <div
+      className={`browser-tab ${active ? 'active' : ''} ${tab.incognito ? 'incognito' : ''} ${tab.pinned ? 'pinned' : ''}`}
+      role="tab"
+      aria-selected={active}
+      onClick={() => onSelect(tab.id)}
+      onAuxClick={(event) => { if (event.button === 1) onClose(tab.id); }}
+      onContextMenu={(event) => { event.preventDefault(); onOpenMenu(tab.id, event.clientX, event.clientY); }}
+    >
+      <Favicon tab={tab} />
+      {tab.pinned && <Pin className="tab-pin-icon" size={11} />}
+      {group && <span className="tab-group-indicator" style={{ background: group.color }} title={group.name} />}
+      {tab.incognito && <span className="tab-incognito-icon" title="Инкогнито"><EyeOff size={12} /></span>}
+      <span className="tab-title">{tab.title}</span>
+      {tab.loading && <span className="tab-loading" />}
+      <button className="tab-close" onClick={(event) => { event.stopPropagation(); onClose(tab.id); }} title="Закрыть вкладку" aria-label="Закрыть вкладку"><X size={13} /></button>
+    </div>
+  );
+}
+
+const MemoizedBrowserTab = memo(BrowserTab);
+
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [tabs, setTabs] = useState<Tab[]>(() => loadTabs(settings.restoreTabs));
@@ -591,11 +672,24 @@ export default function App() {
   const readerRequestRef = useRef(0);
   const promptedPermissionsRef = useRef(new Set<string>());
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) || tabs[0];
-  const orderedTabs = orderTabs(tabs);
-  const visibleTabs = groupFilter ? orderedTabs.filter((tab) => tab.groupId === groupFilter) : orderedTabs;
-  const tabMenuTab = tabMenu ? tabs.find((tab) => tab.id === tabMenu.tabId) : undefined;
-  const isBookmarked = Boolean(activeTab?.url && isWebUrl(activeTab.url) && bookmarks.some((bookmark) => bookmark.url === activeTab.url));
+  const activeTab = useMemo(
+    () => tabs.find((tab) => tab.id === activeTabId) || tabs[0],
+    [activeTabId, tabs],
+  );
+  const orderedTabs = useMemo(() => orderTabs(tabs), [tabs]);
+  const visibleTabs = useMemo(
+    () => groupFilter ? orderedTabs.filter((tab) => tab.groupId === groupFilter) : orderedTabs,
+    [groupFilter, orderedTabs],
+  );
+  const tabMenuTab = useMemo(
+    () => tabMenu ? tabs.find((tab) => tab.id === tabMenu.tabId) : undefined,
+    [tabMenu, tabs],
+  );
+  const bookmarkUrls = useMemo(() => new Set(bookmarks.map((bookmark) => bookmark.url)), [bookmarks]);
+  const tabGroupsById = useMemo(() => new Map(tabGroups.map((group) => [group.id, group])), [tabGroups]);
+  const isBookmarked = Boolean(
+    activeTab?.url && isWebUrl(activeTab.url) && bookmarkUrls.has(activeTab.url),
+  );
   const nativeKind = nativeWebviewKind();
   // Native child webviews are separate OS widgets. Hide them whenever a React
   // overlay would otherwise be covered by the widget, not just by CSS z-index.
@@ -674,15 +768,25 @@ export default function App() {
   }, [activeTabId, changePageZoom]);
 
   const updateTab = useCallback((id: string, patch: Partial<Tab>) => {
-    setTabs((current) => current.map((tab) => {
-      if (tab.id !== id) return tab;
-      // A native guest can emit one last event while React is replacing its
-      // tab with the internal settings page. Such an event must not turn the
-      // settings tab back into a web tab. Explicit navigation patches (Home)
-      // include internalPage and are allowed through.
-      if (isSettingsTab(tab) && !Object.prototype.hasOwnProperty.call(patch, 'internalPage')) return tab;
-      return { ...tab, ...patch };
-    }));
+    setTabs((current) => {
+      let changed = false;
+      const next = current.map((tab) => {
+        if (tab.id !== id) return tab;
+        // A native guest can emit one last event while React is replacing its
+        // tab with the internal settings page. Such an event must not turn the
+        // settings tab back into a web tab. Explicit navigation patches (Home)
+        // include internalPage and are allowed through.
+        if (isSettingsTab(tab) && !Object.prototype.hasOwnProperty.call(patch, 'internalPage')) return tab;
+        // Native events often repeat the current loading/title/history state.
+        // Keep the existing references in that case so unrelated consumers do
+        // not rerender and persistence effects do not rewrite storage.
+        const updated = mergeTabPatch(tab, patch);
+        if (updated === tab) return tab;
+        changed = true;
+        return updated;
+      });
+      return changed ? next : current;
+    });
   }, []);
 
   const registerWebview = useCallback((id: string, element: BrowserView | null) => {
@@ -794,7 +898,15 @@ export default function App() {
       return;
     }
     if (groupId && !tabGroups.some((group) => group.id === groupId)) return;
-    setTabs((current) => current.map((item) => item.id === id ? { ...item, groupId } : item));
+    setTabs((current) => {
+      let changed = false;
+      const next = current.map((item) => {
+        if (item.id !== id || item.groupId === groupId) return item;
+        changed = true;
+        return { ...item, groupId };
+      });
+      return changed ? next : current;
+    });
     setGroupFilter(null);
   }, [notify, tabGroups, tabs]);
 
@@ -855,6 +967,30 @@ export default function App() {
     recordVisit(resolved, hostname(resolved), targetTab?.incognito);
   }, [activeTabId, notify, recordVisit, settings.searchEngine, tabs]);
 
+  // Stable event callbacks let memoized guest components ignore unrelated
+  // chrome renders while still calling the latest App handlers.
+  const navigateRef = useRef(navigate);
+  const openNewTabRef = useRef(openNewTab);
+  const recordVisitRef = useRef(recordVisit);
+  navigateRef.current = navigate;
+  openNewTabRef.current = openNewTab;
+  recordVisitRef.current = recordVisit;
+  const stableNavigate = useCallback<typeof navigate>((value, targetId) => {
+    navigateRef.current(value, targetId);
+  }, []);
+  const stableOpenNewTab = useCallback<typeof openNewTab>((url, incognito, options) => {
+    openNewTabRef.current(url, incognito, options);
+  }, []);
+  const stableRecordVisit = useCallback<typeof recordVisit>((url, title, incognito) => {
+    recordVisitRef.current(url, title, incognito);
+  }, []);
+  const stableSelectTab = useCallback((id: string) => {
+    setActiveTabId(id);
+  }, []);
+  const stableOpenTabMenu = useCallback((id: string, x: number, y: number) => {
+    setTabMenu({ tabId: id, x, y });
+  }, []);
+
   const closeTab = useCallback((id: string) => {
     const index = tabs.findIndex((tab) => tab.id === id);
     const closedTab = tabs.find((tab) => tab.id === id);
@@ -883,6 +1019,12 @@ export default function App() {
       void window.neogara.clearIncognito().catch(() => {});
     }
   }, [activeTabId, groupFilter, tabs]);
+
+  const closeTabRef = useRef(closeTab);
+  closeTabRef.current = closeTab;
+  const stableCloseTab = useCallback((id: string) => {
+    closeTabRef.current(id);
+  }, []);
 
   const goBack = useCallback(() => {
     const view = webviewRefs.current.get(activeTabId);
@@ -1024,6 +1166,8 @@ export default function App() {
 
   const updateSitePermission = useCallback((site: string, key: SitePermissionKey, choice: PermissionChoice | 'inherit') => {
     setSitePermissions((current) => {
+      const existingRule = current[site]?.[key];
+      if (choice === 'inherit' ? existingRule === undefined : existingRule === choice) return current;
       const rules = { ...current[site] };
       if (choice === 'inherit') delete rules[key];
       else rules[key] = choice;
@@ -1043,6 +1187,7 @@ export default function App() {
 
   const removeSitePermissions = useCallback((site: string) => {
     setSitePermissions((current) => {
+      if (!Object.prototype.hasOwnProperty.call(current, site)) return current;
       const next = { ...current };
       delete next[site];
       return next;
@@ -1088,6 +1233,19 @@ export default function App() {
     if (!isWebUrl(url)) return;
     if (window.neogara) await window.neogara.openExternal(url);
     else window.open(url, '_blank', 'noopener,noreferrer');
+  }, []);
+
+  // Stable wrappers keep the memoized ReaderView from rerendering its article
+  // blocks for unrelated chrome state changes.
+  const loadReaderRef = useRef(loadReader);
+  const openExternalRef = useRef(openExternal);
+  loadReaderRef.current = loadReader;
+  openExternalRef.current = openExternal;
+  const stableLoadReader = useCallback(() => {
+    void loadReaderRef.current();
+  }, []);
+  const stableOpenExternal = useCallback((url: string) => {
+    void openExternalRef.current(url);
   }, []);
 
   const openDownloadsFolder = useCallback(async () => {
@@ -1255,8 +1413,12 @@ export default function App() {
       const { type: _type, incognito, ...entry } = event;
       if (incognito) return;
       setDownloads((current) => {
-        const exists = current.some((item) => item.id === entry.id);
-        return exists ? current.map((item) => item.id === entry.id ? entry : item) : [entry, ...current];
+        const existing = current.find((item) => item.id === entry.id);
+        if (!existing) return [entry, ...current];
+        const keys = Object.keys(entry) as Array<keyof DownloadEntry>;
+        const unchanged = keys.length === Object.keys(existing).length
+          && keys.every((key) => Object.is(existing[key], entry[key]));
+        return unchanged ? current : current.map((item) => item.id === entry.id ? entry : item);
       });
     });
   }, []);
@@ -1350,28 +1512,17 @@ export default function App() {
       <header className="chrome">
           <div className="tabstrip" data-tauri-drag-region="deep">
             <div className="tabs" role="tablist" aria-label="Вкладки" data-tauri-drag-region={false}>
-            {visibleTabs.map((tab) => {
-              const group = tabGroups.find((item) => item.id === tab.groupId);
-              return (
-                <div
-                  key={tab.id}
-                  className={`browser-tab ${tab.id === activeTabId ? 'active' : ''} ${tab.incognito ? 'incognito' : ''} ${tab.pinned ? 'pinned' : ''}`}
-                  role="tab"
-                  aria-selected={tab.id === activeTabId}
-                  onClick={() => setActiveTabId(tab.id)}
-                  onAuxClick={(event) => { if (event.button === 1) closeTab(tab.id); }}
-                  onContextMenu={(event) => { event.preventDefault(); setTabMenu({ tabId: tab.id, x: event.clientX, y: event.clientY }); }}
-                >
-                  <Favicon tab={tab} />
-                  {tab.pinned && <Pin className="tab-pin-icon" size={11} />}
-                  {group && <span className="tab-group-indicator" style={{ background: group.color }} title={group.name} />}
-                  {tab.incognito && <span className="tab-incognito-icon" title="Инкогнито"><EyeOff size={12} /></span>}
-                  <span className="tab-title">{tab.title}</span>
-                  {tab.loading && <span className="tab-loading" />}
-                  <button className="tab-close" onClick={(event) => { event.stopPropagation(); closeTab(tab.id); }} title="Закрыть вкладку" aria-label="Закрыть вкладку"><X size={13} /></button>
-                </div>
-              );
-            })}
+            {visibleTabs.map((tab) => (
+              <MemoizedBrowserTab
+                key={tab.id}
+                tab={tab}
+                group={tab.groupId ? tabGroupsById.get(tab.groupId) : undefined}
+                active={tab.id === activeTabId}
+                onSelect={stableSelectTab}
+                onClose={stableCloseTab}
+                onOpenMenu={stableOpenTabMenu}
+              />
+            ))}
           </div>
           {tabGroups.length > 0 && <select className="tab-group-filter no-drag" data-tauri-drag-region={false} value={groupFilter || 'all'} onChange={(event) => changeGroupFilter(event.target.value)} aria-label="Фильтр групп вкладок"><option value="all">Все группы</option>{tabGroups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}</select>}
           <button className="new-tab-button no-drag" data-tauri-drag-region={false} onClick={() => openNewTab()} title={`Новая вкладка (${shortcutLabel(settings.shortcuts.newTab)})`} aria-label="Новая вкладка"><Plus size={17} /></button>
@@ -1455,35 +1606,35 @@ export default function App() {
           if (!tab.url || isSettingsTab(tab)) return null;
           if (nativeKind === 'tauri') {
             return (
-              <TauriWebviewTab
+              <MemoizedTauriWebviewTab
                 key={tab.id}
                 tab={tab}
                 active={tab.id === activeTabId && !nativeOverlay}
                 register={registerWebview}
                 onUpdate={updateTab}
-                onVisit={recordVisit}
-                onNewTab={openNewTab}
-                onNavigate={(url) => navigate(url, tab.id)}
+                onVisit={stableRecordVisit}
+                onNewTab={stableOpenNewTab}
+                onNavigate={stableNavigate}
                 openInNewTab={settings.openLinksInNewTab}
               />
             );
           }
           if (nativeKind === 'electron') {
             return (
-              <WebviewTab
+              <MemoizedWebviewTab
                 key={tab.id}
                 tab={tab}
                 active={tab.id === activeTabId && !nativeOverlay}
                 register={registerWebview}
                 onUpdate={updateTab}
-                onVisit={recordVisit}
-                onNewTab={openNewTab}
-                onNavigate={(url) => navigate(url, tab.id)}
+                onVisit={stableRecordVisit}
+                onNewTab={stableOpenNewTab}
+                onNavigate={stableNavigate}
                 openInNewTab={settings.openLinksInNewTab}
               />
             );
           }
-          return <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId && !nativeOverlay} onUpdate={updateTab} onVisit={recordVisit} />;
+          return <MemoizedIframeTab key={tab.id} tab={tab} active={tab.id === activeTabId && !nativeOverlay} onUpdate={updateTab} onVisit={stableRecordVisit} />;
         })}
 
         {activeTab && isSettingsTab(activeTab) && (
@@ -1509,8 +1660,8 @@ export default function App() {
           </section>
         )}
 
-        {activeTab?.readingMode && activeTab.url && <ReaderView tab={activeTab} content={readerContent} loading={readerLoading} error={readerError} onClose={toggleReader} onRetry={() => void loadReader()} onOpenExternal={(url) => void openExternal(url)} />}
-        {activeTab && !activeTab.url && <StartPage key={activeTab.id} onNavigate={(value) => navigate(value)} />}
+        {activeTab?.readingMode && activeTab.url && <ReaderView tab={activeTab} content={readerContent} loading={readerLoading} error={readerError} onClose={toggleReader} onRetry={stableLoadReader} onOpenExternal={stableOpenExternal} />}
+        {activeTab && !activeTab.url && <MemoizedStartPage key={activeTab.id} onNavigate={stableNavigate} />}
         {activeTab?.error && (
           <div className="error-page">
             <div className="error-card"><span className="error-icon"><XCircle size={28} /></span><span className="section-eyebrow">НЕ ПОЛУЧИЛОСЬ</span><h2>Страница не загрузилась</h2><p>{activeTab.error}</p><div className="error-actions"><button className="primary-button" onClick={reload}><RotateCw size={16} /> Попробовать снова</button><button className="secondary-button" onClick={() => activeTab.url && openExternal(activeTab.url)}><ExternalLink size={16} /> Открыть в системе</button></div></div>

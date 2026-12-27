@@ -27,3 +27,10 @@ export function normalizeTabGroups(value: unknown): TabGroup[] {
 export function orderTabs(tabs: Tab[]): Tab[] {
   return [...tabs.filter((tab) => tab.pinned), ...tabs.filter((tab) => !tab.pinned)];
 }
+
+/** Apply a native/UI patch without invalidating state for duplicate events. */
+export function mergeTabPatch(tab: Tab, patch: Partial<Tab>): Tab {
+  const keys = Object.keys(patch) as Array<keyof Tab>;
+  if (keys.every((key) => Object.is(tab[key], patch[key]))) return tab;
+  return { ...tab, ...patch };
+}

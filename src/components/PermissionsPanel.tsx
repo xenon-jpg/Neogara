@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { ShieldCheck, Trash2 } from 'lucide-react';
 import { PanelHeader } from './Panels';
 import {
@@ -25,24 +26,26 @@ interface PermissionsPanelProps {
   onRemove: (site: string) => void;
 }
 
+const PERMISSION_CHOICES = Object.keys(PERMISSION_CHOICE_LABELS) as PermissionChoice[];
+
 function PermissionChoices({ includeInherit = false }: { includeInherit?: boolean }) {
   return <>
     {includeInherit && <option value="inherit">По умолчанию</option>}
-    {(Object.keys(PERMISSION_CHOICE_LABELS) as PermissionChoice[]).map((choice) => <option value={choice} key={choice}>{PERMISSION_CHOICE_LABELS[choice]}</option>)}
+    {PERMISSION_CHOICES.map((choice) => <option value={choice} key={choice}>{PERMISSION_CHOICE_LABELS[choice]}</option>)}
   </>;
 }
 
 function PermissionRules({ site, rules, supported, desktop, onChange }: {
   site: string;
   rules: SitePermissionMap[string];
-  supported: SitePermissionKey[];
+  supported: ReadonlySet<SitePermissionKey>;
   desktop: boolean;
   onChange: (site: string, key: SitePermissionKey, choice: PermissionChoice | 'inherit') => void;
 }) {
   return (
     <div className="permission-rules">
       {SITE_PERMISSION_KEYS.map((key) => {
-        const isSupported = supported.includes(key);
+        const isSupported = supported.has(key);
         const label = SITE_PERMISSION_LABELS[key];
         return (
           <label className="permission-row" key={key} title={!isSupported ? 'Этот webview или операционная система не поддерживает управление этим разрешением' : undefined}>
@@ -75,7 +78,11 @@ export default function PermissionsPanel({
 }: PermissionsPanelProps) {
   const currentSite = siteHostname(currentUrl);
   const shell = nativeKind ?? (desktop ? 'electron' : null);
-  const sites = [...new Set([currentSite, ...Object.keys(permissions)].filter(Boolean))].sort();
+  const sites = useMemo(
+    () => [...new Set([currentSite, ...Object.keys(permissions)].filter(Boolean))].sort(),
+    [currentSite, permissions],
+  );
+  const supported = useMemo(() => new Set(supportedPermissions), [supportedPermissions]);
   return (
     <div className="panel-body">
       <PanelHeader icon={<ShieldCheck size={20} />} title="Разрешения сайтов" subtitle="По умолчанию и для каждого сайта" />
@@ -85,7 +92,7 @@ export default function PermissionsPanel({
           <div className="permission-site-heading"><div><strong>По умолчанию</strong><span>Применяются к сайтам без индивидуального правила</span></div></div>
           <div className="permission-rules">
             {SITE_PERMISSION_KEYS.map((key) => {
-              const isSupported = supportedPermissions.includes(key);
+              const isSupported = supported.has(key);
               const label = SITE_PERMISSION_LABELS[key];
               return (
                 <label className="permission-row" key={key} title={!isSupported ? 'Разрешение недоступно в этом native webview' : undefined}>
@@ -108,7 +115,7 @@ export default function PermissionsPanel({
           {sites.map((site) => (
             <section className="permission-site" key={site}>
               <div className="permission-site-heading"><div><strong>{site}</strong><span>{site === currentSite ? 'Текущий сайт' : 'Сохранённое правило'}</span></div><button type="button" className="icon-button subtle" disabled={!desktop} onClick={() => onRemove(site)} title={`Удалить правила для ${site}`} aria-label={`Удалить правила для ${site}`}><Trash2 size={14} /></button></div>
-              <PermissionRules site={site} rules={permissions[site] || {}} supported={supportedPermissions} desktop={desktop} onChange={onChange} />
+              <PermissionRules site={site} rules={permissions[site] || {}} supported={supported} desktop={desktop} onChange={onChange} />
             </section>
           ))}
         </div>
