@@ -1318,6 +1318,30 @@ export default function App() {
     notify('История очищена');
   }, [notify]);
 
+  const removeHistoryEntry = useCallback((id: string) => {
+    setHistory((current) => current.filter((entry) => entry.id !== id));
+  }, []);
+
+  const removeHistoryEntries = useCallback((ids: string[]) => {
+    const removed = new Set(ids);
+    setHistory((current) => current.filter((entry) => !removed.has(entry.id)));
+  }, []);
+
+  const toggleBookmarkForEntry = useCallback((entry: HistoryEntry) => {
+    const existing = bookmarks.find((bookmark) => bookmark.url === entry.url);
+    if (existing) {
+      setBookmarks((current) => current.filter((bookmark) => bookmark.id !== existing.id));
+      notify('Закладка удалена');
+    } else {
+      setBookmarks((current) => [{ id: makeId(), title: entry.title || hostname(entry.url), url: entry.url, createdAt: Date.now() }, ...current]);
+      notify('Страница добавлена в закладки');
+    }
+  }, [bookmarks, notify]);
+
+  const openHistoryInNewTab = useCallback((url: string) => {
+    openNewTabRef.current(url, false);
+  }, []);
+
   const clearData = useCallback(() => {
     if (!window.confirm('Очистить историю и все закладки? Это действие нельзя отменить.')) return;
     setHistory([]);
@@ -1743,9 +1767,9 @@ export default function App() {
 
       {panel && panel !== 'settings' && (
         <div className="panel-scrim" onClick={() => setPanel(null)}>
-          <aside className="side-panel" onClick={(event) => event.stopPropagation()}>
+          <aside className={`side-panel ${panel === 'history' ? 'history-side-panel' : ''}`} onClick={(event) => event.stopPropagation()}>
             <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть панель"><X size={18} /></button>
-            {panel === 'history' && <HistoryPanel entries={history} onNavigate={stableNavigate} onClear={clearHistory} />}
+            {panel === 'history' && <HistoryPanel entries={history} bookmarkedUrls={bookmarkUrls} onNavigate={stableNavigate} onOpenInNewTab={openHistoryInNewTab} onRemove={removeHistoryEntry} onRemoveMany={removeHistoryEntries} onToggleBookmark={toggleBookmarkForEntry} onClear={clearHistory} />}
             {panel === 'bookmarks' && <BookmarksPanel
               bookmarks={bookmarks}
               folders={bookmarkFolders}
