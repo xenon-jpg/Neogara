@@ -6,7 +6,7 @@ use browser::{
     go_back_browser_webview, go_forward_browser_webview, navigate_browser_webview,
     permission_capabilities, reader_content, reload_browser_webview, set_browser_webview_active,
     set_browser_webview_bounds, set_default_permissions, set_download_folder, set_page_zoom,
-    set_site_permissions,
+    set_site_permissions, toggle_browser_picture_in_picture,
 };
 use tauri::{AppHandle, Manager, Window};
 use tauri_plugin_dialog::DialogExt;
@@ -64,6 +64,15 @@ fn maximize_window(window: Window) -> Result<(), String> {
 #[tauri::command]
 fn close_window(window: Window) -> Result<(), String> {
     window.close().map_err(native_error)
+}
+
+#[tauri::command]
+fn toggle_fullscreen_window(window: Window) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Полноэкранный режим доступен только из главного окна Neogara".to_string());
+    }
+    let fullscreen = window.is_fullscreen().map_err(native_error)?;
+    window.set_fullscreen(!fullscreen).map_err(native_error)
 }
 
 #[tauri::command]
@@ -172,6 +181,7 @@ pub fn run() {
             minimize_window,
             maximize_window,
             close_window,
+            toggle_fullscreen_window,
             open_external,
             open_downloads_folder,
             save_text_file,
@@ -190,6 +200,7 @@ pub fn run() {
             set_page_zoom,
             set_download_folder,
             reader_content,
+            toggle_browser_picture_in_picture,
             clear_browsing_data,
             clear_incognito,
         ])

@@ -274,6 +274,9 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; bac
 
 .modal-scrim { align-items: center; justify-content: center; padding: 25px; }
 .settings-modal { position: relative; width: min(780px, 100%); max-height: min(720px, calc(100vh - 50px)); overflow-y: auto; border: 1px solid var(--border); border-radius: 20px; background: var(--panel); box-shadow: var(--shadow); animation: modalIn .2s ease-out; }
+.settings-tab-page { position: absolute; inset: 0; z-index: 3; overflow: auto; background: var(--content); }
+.settings-tab-page .settings-layout { width: min(1100px, 100%); min-height: 100%; margin: 0 auto; background: var(--panel); }
+.settings-tab-close { top: 14px; right: 14px; }
 .settings-body { padding: 0; }
 .settings-body .panel-header { margin-bottom: 25px; }
 .settings-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: 520px; }

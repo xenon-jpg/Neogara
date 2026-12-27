@@ -4,6 +4,12 @@
  * native window reparenting is deliberately not part of this implementation.
  */
 (() => {
+  // Electron's context-menu action wraps this script in a function parameter.
+  // Keeping the option optional preserves the ordinary toolbar invocation and
+  // makes direct evaluation of this file useful in tests and other shells.
+  const requested = typeof neogaraPipTarget === 'object' && neogaraPipTarget
+    ? neogaraPipTarget
+    : null;
   const roots = [];
   const visited = new Set();
 
@@ -51,8 +57,10 @@
   function isActive(root, video) {
     const doc = documentFor(root);
     try {
-      // Chromium exposes this property on both Document and ShadowRoot.
-      if (root.pictureInPictureElement || doc.pictureInPictureElement) return true;
+      // Chromium exposes this property on both Document and ShadowRoot. Check
+      // identity: one document can have a PiP element belonging to another
+      // video, which must not make this video look active.
+      if (root.pictureInPictureElement === video || doc.pictureInPictureElement === video) return true;
     } catch {
       // A frame may have navigated away during inspection.
     }
@@ -60,16 +68,21 @@
   }
 
   function activeItem() {
+    const known = videos.find(({ video, root }) => isActive(root, video));
+    if (known) return known;
+    // A video can be removed from the DOM while PiP is still open, or live in
+    // a closed shadow root which cannot be traversed. The document API can
+    // still exit that presentation even though no video item was collected.
     for (const root of roots) {
       const doc = documentFor(root);
       try {
         const element = root.pictureInPictureElement || doc.pictureInPictureElement;
-        if (element) return { video: element, root };
+        if (element) return { video: element, root: doc };
       } catch {
         // Ignore a frame which disappeared during inspection.
       }
     }
-    return videos.find(({ video, root }) => isActive(root, video)) || null;
+    return null;
   }
 
   function usable({ video }) {
@@ -93,11 +106,29 @@
     return (video.paused ? 0 : 1000000000) + area + video.videoWidth * video.videoHeight;
   }
 
+  function matchesRequest(item) {
+    if (!requested) return false;
+    const { video } = item;
+    const source = typeof requested.source === 'string' ? requested.source : '';
+    if (source && (video.currentSrc === source || video.src === source)) return true;
+    const x = Number.isFinite(requested.x) ? requested.x : null;
+    const y = Number.isFinite(requested.y) ? requested.y : null;
+    if (x === null || y === null) return false;
+    try {
+      const rect = video.getBoundingClientRect();
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    } catch {
+      return false;
+    }
+  }
+
   function chooseVideo() {
-    return videos.filter(usable).sort((left, right) => score(right) - score(left))[0] || null;
+    const candidates = requested ? videos.filter(matchesRequest) : videos;
+    return candidates.filter(usable).sort((left, right) => score(right) - score(left))[0] || null;
   }
 
   function noVideoError() {
+    if (requested) return 'Видео из контекстного меню больше недоступно';
     if (videos.some(({ video }) => video.disablePictureInPicture)) {
       return 'Сайт отключил picture-in-picture для этого видео';
     }
@@ -144,8 +175,10 @@
       .catch(failure);
   }
 
+  const requestedItem = requested ? videos.find(matchesRequest) || null : null;
   const active = activeItem();
-  if (active) {
+  const shouldExitActive = active && (!requested || (requestedItem && active.video === requestedItem.video));
+  if (shouldExitActive) {
     const root = active.root;
     const doc = documentFor(root);
     const video = active.video;

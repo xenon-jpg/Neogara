@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeTabGroups, orderTabs } from './tabs';
+import { mergeTabPatch, normalizeTabGroups, orderTabs } from './tabs';
 import type { Tab } from '../types';
 
 function tab(id: string, pinned = false): Tab {
@@ -19,5 +19,18 @@ describe('tab organization', () => {
       { id: 'g', name: 'Work', color: '#9a8cff' },
       { name: 'Personal', color: '#67d7c1' },
     ]);
+  });
+
+  it('keeps the tab identity for duplicate native patches', () => {
+    const current = tab('current');
+    expect(mergeTabPatch(current, { loading: false, title: current.title })).toBe(current);
+    expect(mergeTabPatch(current, {})).toBe(current);
+  });
+
+  it('creates a new tab only when a patch changes a value', () => {
+    const current = tab('current');
+    const updated = mergeTabPatch(current, { loading: true });
+    expect(updated).not.toBe(current);
+    expect(updated).toMatchObject({ id: current.id, loading: true, title: current.title });
   });
 });

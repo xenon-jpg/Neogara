@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { EyeOff, Pin, Search, X } from 'lucide-react';
 import { hostname } from '../lib/browser';
 import type { Tab, TabGroup } from '../types';
@@ -12,16 +12,21 @@ interface TabSearchProps {
   onClose: () => void;
 }
 
-export default function TabSearch({ tabs, groups, activeTabId, onSelect, onCloseTab, onClose }: TabSearchProps) {
+function TabSearchInner({ tabs, groups, activeTabId, onSelect, onCloseTab, onClose }: TabSearchProps) {
   const [query, setQuery] = useState('');
+  const groupsById = useMemo(() => new Map(groups.map((group) => [group.id, group])), [groups]);
+  const searchText = useMemo(
+    () => tabs.map((tab) => {
+      const group = tab.groupId ? groupsById.get(tab.groupId) : undefined;
+      return `${tab.title} ${tab.url || ''} ${group?.name || ''}`.toLocaleLowerCase();
+    }),
+    [groupsById, tabs],
+  );
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return tabs;
-    return tabs.filter((tab) => {
-      const group = groups.find((item) => item.id === tab.groupId);
-      return `${tab.title} ${tab.url || ''} ${group?.name || ''}`.toLocaleLowerCase().includes(needle);
-    });
-  }, [groups, query, tabs]);
+    return tabs.filter((_, index) => searchText[index].includes(needle));
+  }, [query, searchText, tabs]);
 
   return (
     <div className="tab-search-scrim" onClick={onClose}>
@@ -29,7 +34,7 @@ export default function TabSearch({ tabs, groups, activeTabId, onSelect, onClose
         <label className="tab-search-input"><Search size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти среди открытых вкладок" aria-label="Поиск по вкладкам" /><button type="button" className="icon-button subtle" onClick={onClose} aria-label="Закрыть поиск"><X size={16} /></button></label>
         <div className="tab-search-results">
           {filtered.length ? filtered.map((tab) => {
-            const group = groups.find((item) => item.id === tab.groupId);
+            const group = tab.groupId ? groupsById.get(tab.groupId) : undefined;
             return (
               <div className={`tab-search-row ${tab.id === activeTabId ? 'active' : ''}`} key={tab.id}>
                 <button className="tab-search-open" onClick={() => onSelect(tab.id)}>
@@ -46,3 +51,5 @@ export default function TabSearch({ tabs, groups, activeTabId, onSelect, onClose
     </div>
     );
 }
+
+export default memo(TabSearchInner);

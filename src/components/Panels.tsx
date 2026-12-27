@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   Check,
@@ -61,9 +61,17 @@ interface HistoryPanelProps {
   onClear: () => void;
 }
 
-export function HistoryPanel({ entries, onNavigate, onClear }: HistoryPanelProps) {
+function HistoryPanelInner({ entries, onNavigate, onClear }: HistoryPanelProps) {
   const [query, setQuery] = useState('');
-  const filtered = entries.filter((entry) => `${entry.title} ${entry.url}`.toLowerCase().includes(query.toLowerCase()));
+  const searchText = useMemo(
+    () => entries.map((entry) => `${entry.title} ${entry.url}`.toLowerCase()),
+    [entries],
+  );
+  const filtered = useMemo(() => {
+    const needle = query.toLowerCase();
+    if (!needle) return entries;
+    return entries.filter((_, index) => searchText[index].includes(needle));
+  }, [entries, query, searchText]);
   return (
     <div className="panel-body">
       <PanelHeader
@@ -87,6 +95,8 @@ export function HistoryPanel({ entries, onNavigate, onClear }: HistoryPanelProps
   );
 }
 
+export const HistoryPanel = memo(HistoryPanelInner);
+
 interface BookmarksPanelProps {
   bookmarks: BookmarkType[];
   folders: BookmarkFolder[];
@@ -102,20 +112,34 @@ interface BookmarksPanelProps {
   onMoveBookmark: (id: string, folderId?: string) => void;
 }
 
-export function BookmarksPanel({ bookmarks, folders, currentUrl, onNavigate, onRemove, onAdd, onImport, onExport, onCreateFolder, onUpdateFolder, onDeleteFolder, onMoveBookmark }: BookmarksPanelProps) {
+function BookmarksPanelInner({ bookmarks, folders, currentUrl, onNavigate, onRemove, onAdd, onImport, onExport, onCreateFolder, onUpdateFolder, onDeleteFolder, onMoveBookmark }: BookmarksPanelProps) {
   const [query, setQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState('all');
   const [folderName, setFolderName] = useState('');
   const [showFolderForm, setShowFolderForm] = useState(false);
-  const selectedFolder = folders.find((folder) => folder.id === folderFilter);
+  const selectedFolder = useMemo(
+    () => folders.find((folder) => folder.id === folderFilter),
+    [folderFilter, folders],
+  );
   useEffect(() => {
     if (folderFilter !== 'all' && folderFilter !== 'unfiled' && !selectedFolder) setFolderFilter('all');
   }, [folderFilter, selectedFolder]);
-  const filtered = bookmarks.filter((bookmark) => {
-    const inFolder = folderFilter === 'all' || (folderFilter === 'unfiled' ? !bookmark.folderId : bookmark.folderId === folderFilter);
-    return inFolder && `${bookmark.title} ${bookmark.url}`.toLowerCase().includes(query.toLowerCase());
-  });
-  const unfiled = bookmarks.filter((bookmark) => !bookmark.folderId).length;
+  const searchText = useMemo(
+    () => bookmarks.map((bookmark) => `${bookmark.title} ${bookmark.url}`.toLowerCase()),
+    [bookmarks],
+  );
+  const filtered = useMemo(() => {
+    const needle = query.toLowerCase();
+    return bookmarks.filter((bookmark, index) => {
+      const inFolder = folderFilter === 'all' || (folderFilter === 'unfiled' ? !bookmark.folderId : bookmark.folderId === folderFilter);
+      return inFolder && searchText[index].includes(needle);
+    });
+  }, [bookmarks, folderFilter, query, searchText]);
+  const unfiled = useMemo(() => bookmarks.filter((bookmark) => !bookmark.folderId).length, [bookmarks]);
+  const folderOptions = useMemo(
+    () => folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>),
+    [folders],
+  );
   return (
     <div className="panel-body">
       <PanelHeader
@@ -131,7 +155,7 @@ export function BookmarksPanel({ bookmarks, folders, currentUrl, onNavigate, onR
       />
       <label className="panel-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти закладку" /></label>
       <div className="bookmark-folder-bar">
-        <select value={folderFilter} onChange={(event) => setFolderFilter(event.target.value)} aria-label="Фильтр папок закладок"><option value="all">Все закладки</option>{folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>)}<option value="unfiled">Без папки</option></select>
+        <select value={folderFilter} onChange={(event) => setFolderFilter(event.target.value)} aria-label="Фильтр папок закладок"><option value="all">Все закладки</option>{folderOptions}<option value="unfiled">Без папки</option></select>
         <button type="button" className="secondary-button" onClick={() => setShowFolderForm((value) => !value)}><FolderPlus size={14} /> Папка</button>
       </div>
       {folderFilter === 'unfiled' && <div className="bookmark-folder-note">Показаны закладки без папки: {unfiled}</div>}
@@ -144,7 +168,7 @@ export function BookmarksPanel({ bookmarks, folders, currentUrl, onNavigate, onR
               <span className="row-favicon bookmark-favicon"><Bookmark size={15} /></span>
               <span className="row-copy"><strong>{bookmark.title || hostname(bookmark.url)}</strong><span>{bookmark.url}</span></span>
             </button>
-            <select className="bookmark-folder-select" value={bookmark.folderId || ''} onChange={(event) => onMoveBookmark(bookmark.id, event.target.value || undefined)} aria-label={`Папка для ${bookmark.title || bookmark.url}`}><option value="">Без папки</option>{folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>)}</select>
+            <select className="bookmark-folder-select" value={bookmark.folderId || ''} onChange={(event) => onMoveBookmark(bookmark.id, event.target.value || undefined)} aria-label={`Папка для ${bookmark.title || bookmark.url}`}><option value="">Без папки</option>{folderOptions}</select>
             <button className="icon-button subtle row-remove" onClick={() => onRemove(bookmark.id)} title="Удалить закладку"><Trash2 size={15} /></button>
           </div>
         )) : <div className="panel-empty"><span><Bookmark size={25} /></span><h3>{query || folderFilter !== 'all' ? 'Ничего не найдено' : 'Закладок пока нет'}</h3><p>{query || folderFilter !== 'all' ? 'Попробуй другой запрос или папку.' : 'Нажми на звёздочку в адресной строке, чтобы сохранить страницу.'}</p>{currentUrl && <button className="primary-small" onClick={onAdd}>Добавить текущую страницу</button>}</div>}
@@ -154,6 +178,8 @@ export function BookmarksPanel({ bookmarks, folders, currentUrl, onNavigate, onR
   );
 }
 
+export const BookmarksPanel = memo(BookmarksPanelInner);
+
 interface DownloadsPanelProps {
   downloads: DownloadEntry[];
   onOpenFolder: () => void;
@@ -162,7 +188,7 @@ interface DownloadsPanelProps {
   desktop: boolean;
 }
 
-export function DownloadsPanel({ downloads, onOpenFolder, onControl, onRemove, desktop }: DownloadsPanelProps) {
+function DownloadsPanelInner({ downloads, onOpenFolder, onControl, onRemove, desktop }: DownloadsPanelProps) {
   return (
     <div className="panel-body">
       <PanelHeader
@@ -194,6 +220,8 @@ export function DownloadsPanel({ downloads, onOpenFolder, onControl, onRemove, d
     </div>
   );
 }
+
+export const DownloadsPanel = memo(DownloadsPanelInner);
 
 interface SettingsGroupProps {
   title: string;
@@ -315,7 +343,7 @@ interface SettingsPanelProps {
   defaultTab?: SettingsTab;
 }
 
-export function SettingsPanel({
+function SettingsPanelInner({
   settings,
   onChange,
   onClearData,
@@ -335,7 +363,11 @@ export function SettingsPanel({
 }: SettingsPanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(defaultTab);
   const active = SETTINGS_TABS.find((tab) => tab.id === activeTab) || SETTINGS_TABS[0];
-  const shortcuts = { ...DEFAULT_SHORTCUTS, ...settings.shortcuts };
+  const shortcuts = useMemo(() => ({ ...DEFAULT_SHORTCUTS, ...settings.shortcuts }), [settings.shortcuts]);
+  const zoomOptions = useMemo(
+    () => [...new Set([0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2, 3, settings.pageZoom])].sort((a, b) => a - b),
+    [settings.pageZoom],
+  );
   const exceptions = settings.adBlockExceptions || [];
   const shell = nativeKind ?? (desktop ? 'electron' : null);
   const networkBlockingSupported = adBlockerSupported ?? shell === 'electron';
@@ -374,7 +406,7 @@ export function SettingsPanel({
             <p className="settings-note">Используйте полный HTTP(S) адрес или домен. Пустое поле открывает начальную страницу Neogara.</p>
           </SettingsGroup>
           <SettingsGroup title="Масштаб страниц" description="Размер содержимого во вкладках desktop-версии">
-            <div className="select-wrap"><select aria-label="Масштаб страниц" value={settings.pageZoom} disabled={!desktop} onChange={(event) => onChange({ ...settings, pageZoom: Number(event.target.value) })}>{[...new Set([0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2, 3, settings.pageZoom])].sort((a, b) => a - b).map((zoom) => <option value={zoom} key={zoom}>{Math.round(zoom * 100)}%</option>)}</select></div>
+            <div className="select-wrap"><select aria-label="Масштаб страниц" value={settings.pageZoom} disabled={!desktop} onChange={(event) => onChange({ ...settings, pageZoom: Number(event.target.value) })}>{zoomOptions.map((zoom) => <option value={zoom} key={zoom}>{Math.round(zoom * 100)}%</option>)}</select></div>
             {!desktop && <p className="settings-note">Масштаб native webview доступен в desktop-версии.</p>}
           </SettingsGroup>
         </>}
@@ -435,3 +467,5 @@ export function SettingsPanel({
     </div>
   );
 }
+
+export const SettingsPanel = memo(SettingsPanelInner);

@@ -1,4 +1,5 @@
 import type { SearchEngine } from '../types';
+import { internalPageFromUrl, SETTINGS_PAGE_URL } from './internalPages';
 
 export const SEARCH_ENGINES: Record<SearchEngine, { label: string; shortLabel: string; base: string }> = {
   yandex: { label: 'Яндекс', shortLabel: 'Я', base: 'https://yandex.ru/search/?text=' },
@@ -35,6 +36,8 @@ export function resolveAddress(input: string, engine: SearchEngine = 'brave'): s
   const value = input.trim();
   if (!value) return null;
 
+  if (internalPageFromUrl(value)) return SETTINGS_PAGE_URL;
+
   if (/^https?:\/\//i.test(value)) {
     try {
       const url = new URL(value);
@@ -66,6 +69,7 @@ export function resolveAddress(input: string, engine: SearchEngine = 'brave'): s
 /** Keeps the entered phrase visible when a search engine redirects to a result URL. */
 export function displayAddress(value: string | null): string {
   if (!value) return '';
+  if (internalPageFromUrl(value)) return SETTINGS_PAGE_URL;
   try {
     const url = new URL(value);
     const hostname = url.hostname.toLowerCase().replace(/^www\./, '');
@@ -89,6 +93,7 @@ export function displayAddress(value: string | null): string {
 
 export function displayUrl(value: string | null): string {
   if (!value) return '';
+  if (internalPageFromUrl(value)) return SETTINGS_PAGE_URL;
   try {
     const url = new URL(value);
     return `${url.hostname}${url.pathname === '/' ? '' : url.pathname}${url.search}${url.hash}`;

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { EyeController } from '../lib/crimsonEyeController';
 import { CrimsonEyeBlitter } from '../lib/crimsonEyeBlitter';
 import {
@@ -30,7 +30,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-export default function CrimsonEye() {
+function CrimsonEye() {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -160,11 +160,29 @@ export default function CrimsonEye() {
       present();
     };
     const loop = (now: number) => {
+      animationFrame = 0;
+      if (document.hidden) return;
       animationFrame = requestAnimationFrame(loop);
       if (now - previousFrame < 1000 / TARGET_FPS) return;
       previousFrame = now;
       renderAt(now);
     };
+    const startAnimation = () => {
+      if (document.hidden || animationFrame) return;
+      // Do not accumulate a large delta while the document was hidden.
+      previous = performance.now();
+      previousFrame = 0;
+      animationFrame = requestAnimationFrame(loop);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (animationFrame) cancelAnimationFrame(animationFrame);
+        animationFrame = 0;
+        return;
+      }
+      startAnimation();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     // Warm up JIT and the glyph blitter before the first visible animation frame.
     const warmFrame = renderer.renderFrame(0, 0, 0, 1, 0.86, 0, 0, sceneLayout);
@@ -172,10 +190,13 @@ export default function CrimsonEye() {
     present();
     renderer.renderFrame(0.016, 0, 0, 1, 0.86, 0, 0, sceneLayout);
     renderAt(start);
-    animationFrame = requestAnimationFrame(loop);
+    // Hidden documents do not consume animation frames until they become
+    // visible again; reduced-motion rendering keeps its original behavior.
+    startAnimation();
 
     return () => {
       cancelAnimationFrame(animationFrame);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       canvasObserver?.disconnect();
       window.removeEventListener('resize', fitCanvas);
       window.removeEventListener('pointermove', onPointerMove);
@@ -201,3 +222,5 @@ export default function CrimsonEye() {
     </div>
   );
 }
+
+export default memo(CrimsonEye);

@@ -6,6 +6,7 @@ import type {
   NeogaraPermissionRequestEvent,
   NeogaraPictureInPictureEvent,
   NeogaraTabEvent,
+  NeogaraZoomWheelEvent,
   PictureInPictureResult,
   NeogaraViewId,
   ReaderContent,
@@ -47,6 +48,7 @@ export interface NeogaraBridge {
   controlDownload?: (id: string, action: 'pause' | 'resume' | 'cancel') => Promise<boolean>;
   getReaderContent?: (webContentsId: NeogaraViewId) => Promise<ReaderContent>;
   togglePictureInPicture?: (webContentsId: NeogaraViewId) => Promise<PictureInPictureResult>;
+  toggleFullscreen?: () => Promise<void>;
   saveTextFile: (filename: string, content: string) => Promise<boolean>;
   clearIncognito?: () => Promise<void>;
   onTabEvent?: (callback: (event: NeogaraTabEvent) => void) => () => void;
@@ -54,6 +56,7 @@ export interface NeogaraBridge {
   onDownload?: (callback: (event: NeogaraDownloadEvent) => void) => () => void;
   onPermissionRequest?: (callback: (event: NeogaraPermissionRequestEvent) => void) => () => void;
   onPictureInPicture?: (callback: (event: NeogaraPictureInPictureEvent) => void) => () => void;
+  onZoomWheel?: (callback: (event: NeogaraZoomWheelEvent) => void) => () => void;
 }
 
 declare global {

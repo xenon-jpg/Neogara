@@ -53,5 +53,39 @@ describe('Electron guest PiP preload', () => {
     setPipElement(shadow, null);
     shadowVideo.dispatchEvent(new Event('leavepictureinpicture'));
     expect(send).toHaveBeenLastCalledWith('neogara:pip-state', { active: false });
+
+    const link = document.createElement('a');
+    link.href = 'https://example.com/';
+    document.body.appendChild(link);
+    const ctrlClick = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true, button: 0 });
+    link.dispatchEvent(ctrlClick);
+    expect(ctrlClick.defaultPrevented).toBe(true);
+    expect(send).toHaveBeenLastCalledWith('neogara:open-link', { url: 'https://example.com/', forceNewTab: true });
+
+    const metaClick = new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true, button: 0 });
+    link.dispatchEvent(metaClick);
+    expect(metaClick.defaultPrevented).toBe(true);
+    expect(send).toHaveBeenLastCalledWith('neogara:open-link', { url: 'https://example.com/', forceNewTab: true });
+
+    const middleClick = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+    link.dispatchEvent(middleClick);
+    expect(middleClick.defaultPrevented).toBe(true);
+    expect(send).toHaveBeenLastCalledWith('neogara:open-link', { url: 'https://example.com/', forceNewTab: true });
+
+    const ordinaryClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    const beforeOrdinaryClick = send.mock.calls.length;
+    document.body.dispatchEvent(ordinaryClick);
+    expect(ordinaryClick.defaultPrevented).toBe(false);
+    expect(send).toHaveBeenCalledTimes(beforeOrdinaryClick);
+
+    const wheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -120 });
+    document.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(send).toHaveBeenLastCalledWith('neogara:zoom-wheel', { deltaY: -120 });
+
+    const fullscreen = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'F11', code: 'F11' });
+    document.dispatchEvent(fullscreen);
+    expect(fullscreen.defaultPrevented).toBe(true);
+    expect(send).toHaveBeenLastCalledWith('neogara:fullscreen');
   });
 });

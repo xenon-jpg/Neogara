@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -48,13 +48,18 @@ import {
   resolveAddress,
 } from './lib/browser';
 import {
+  internalPageFromUrl,
+  isInternalPageUrl,
+  SETTINGS_PAGE_URL,
+} from './lib/internalPages';
+import {
   SITE_PERMISSION_KEYS,
   normalizeSitePermissions,
   permissionPromptLabel,
 } from './lib/permissions';
 import { createDefaultSettings, normalizeHomePageUrl, normalizeSettings } from './lib/settings';
 import { SHORTCUT_ACTIONS, matchesShortcut, shortcutLabel } from './lib/shortcuts';
-import { normalizeTabGroups, orderTabs } from './lib/tabs';
+import { mergeTabPatch, normalizeTabGroups, orderTabs } from './lib/tabs';
 import { TauriWebviewHandle } from './lib/tauriWebview';
 import type {
   Bookmark,
@@ -94,6 +99,10 @@ function isDesktop(): boolean {
   return nativeWebviewKind() !== null;
 }
 
+function isSettingsTab(tab: Tab | undefined): boolean {
+  return Boolean(tab && (tab.internalPage === 'settings' || internalPageFromUrl(tab.url) === 'settings'));
+}
+
 interface BrowserView {
   getURL: () => string;
   getTitle: () => string;
@@ -121,14 +130,17 @@ interface WebViewEvent extends Event {
 }
 
 export function createTab(url: string | null = null, incognito = false, options: { pinned?: boolean; groupId?: string } = {}): Tab {
+  const internalPage = internalPageFromUrl(url);
+  const pageUrl = internalPage ? SETTINGS_PAGE_URL : url;
   return {
     id: makeId(),
-    title: url ? hostname(url) : '',
-    url,
+    title: internalPage === 'settings' ? 'Настройки' : pageUrl ? hostname(pageUrl) : '',
+    url: pageUrl,
+    ...(internalPage ? { internalPage } : {}),
     ...(incognito ? { incognito: true } : {}),
     ...(options.pinned ? { pinned: true } : {}),
     ...(options.groupId ? { groupId: options.groupId } : {}),
-    loading: Boolean(url),
+    loading: Boolean(pageUrl && !internalPage),
     canGoBack: false,
     canGoForward: false,
     reloadToken: 0,
@@ -144,15 +156,21 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+const lastSerializedStorage = new Map<string, string>();
+
 function writeStorage(key: string, value: unknown): void {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    if (lastSerializedStorage.get(key) === serialized) return;
+    localStorage.setItem(key, serialized);
+    lastSerializedStorage.set(key, serialized);
   } catch {
     // The browser can still be used when storage is unavailable (private mode).
   }
 }
 
 function removeStorage(key: string): void {
+  lastSerializedStorage.delete(key);
   try {
     localStorage.removeItem(key);
   } catch {
@@ -165,8 +183,23 @@ export function loadTabs(restore = true): Tab[] {
   const saved = readStorage<Tab[]>('neogara.tabs', []);
   if (!Array.isArray(saved) || saved.length === 0) return [createTab()];
   const restored = saved
-    .filter((tab) => tab && typeof tab.id === 'string' && !tab.incognito && (tab.url === null || isWebUrl(tab.url)))
-    .map((tab) => ({ ...createTab(tab.url), ...tab, title: tab.url ? tab.title : '', loading: Boolean(tab.url), error: undefined, reloadToken: 0, readingMode: false }));
+    .filter((tab) => tab && typeof tab.id === 'string' && !tab.incognito && (tab.url === null || isWebUrl(tab.url) || isInternalPageUrl(tab.url)))
+    .map((tab) => {
+      const internalPage = internalPageFromUrl(tab.url);
+      return {
+        ...createTab(tab.url),
+        ...tab,
+        // Keep the persisted alias only long enough to recognize it, then
+        // canonicalize the in-memory tab (and the next storage write).
+        url: internalPage ? SETTINGS_PAGE_URL : tab.url,
+        internalPage,
+        title: internalPage ? 'Настройки' : tab.url ? tab.title : '',
+        loading: Boolean(tab.url && !internalPage),
+        error: undefined,
+        reloadToken: 0,
+        readingMode: false,
+      };
+    });
   return restored.length ? restored : [createTab()];
 }
 
@@ -226,7 +259,7 @@ interface WebviewTabProps {
   onUpdate: (id: string, patch: Partial<Tab>) => void;
   onVisit: (url: string, title?: string, incognito?: boolean) => void;
   onNewTab: (url: string, incognito?: boolean) => void;
-  onNavigate: (url: string) => void;
+  onNavigate: (url: string, id: string) => void;
   openInNewTab: boolean;
 }
 
@@ -256,14 +289,14 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
       }
     };
 
-    const openWindow = (url: string) => {
+    const openWindow = (url: string, forceNewTab = false) => {
       if (!isWebUrl(url)) return;
-      if (handlers.current.openInNewTab) handlers.current.onNewTab(url, Boolean(tab.incognito));
-      else handlers.current.onNavigate(url);
+      if (forceNewTab || handlers.current.openInNewTab) handlers.current.onNewTab(url, Boolean(tab.incognito));
+      else handlers.current.onNavigate(url, tab.id);
     };
     const openWindowEvent = (event: NeogaraOpenWindowEvent) => {
       try {
-        if (event.webContentsId === element.getWebContentsId()) openWindow(event.url);
+        if (event.webContentsId === element.getWebContentsId()) openWindow(event.url, event.forceNewTab);
       } catch {
         // Ignore events from a guest that has already been destroyed.
       }
@@ -412,11 +445,13 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
     });
     const removeOpenWindowListener = bridge.onOpenWindow?.((event) => {
       if (disposed || event.webContentsId !== tab.id || !isWebUrl(event.url)) return;
-      if (handlers.current.openInNewTab) handlers.current.onNewTab(event.url, Boolean(tab.incognito));
-      else handlers.current.onNavigate(event.url);
+      if (event.forceNewTab || handlers.current.openInNewTab) handlers.current.onNewTab(event.url, Boolean(tab.incognito));
+      else handlers.current.onNavigate(event.url, tab.id);
     });
 
-    const syncBounds = () => {
+    let boundsFrame: number | null = null;
+    let lastSentBounds: NativeWebviewBounds | null = null;
+    const applyBounds = () => {
       if (disposed) return;
       const current = containerRef.current;
       const currentBridge = window.neogara;
@@ -428,7 +463,31 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
         width: Math.max(0, rect.width),
         height: Math.max(0, rect.height),
       };
+      // ResizeObserver can report the same geometry repeatedly; skip the
+      // native round-trip when nothing actually moved.
+      if (
+        lastSentBounds
+        && lastSentBounds.x === bounds.x
+        && lastSentBounds.y === bounds.y
+        && lastSentBounds.width === bounds.width
+        && lastSentBounds.height === bounds.height
+      ) return;
+      lastSentBounds = bounds;
       void currentBridge.setWebviewBounds(tab.id, bounds).catch(() => {});
+    };
+    const syncBounds = () => {
+      if (disposed) return;
+      // ResizeObserver and window resize can fire together. Coalesce them so
+      // a resize does not flood the serial native command queue.
+      if (typeof requestAnimationFrame !== 'function') {
+        applyBounds();
+        return;
+      }
+      if (boundsFrame !== null) return;
+      boundsFrame = requestAnimationFrame(() => {
+        boundsFrame = null;
+        applyBounds();
+      });
     };
 
     const create = async () => {
@@ -445,6 +504,14 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
           active: activeRef.current,
         });
         if (disposed) return;
+        // createWebview already placed the native view at rect; remember it so
+        // the first post-create sync does not repeat identical bounds.
+        lastSentBounds = {
+          x: rect.left,
+          y: rect.top,
+          width: Math.max(0, rect.width),
+          height: Math.max(0, rect.height),
+        };
         register(tab.id, handle);
         if (bridge.setWebviewActive) {
           await bridge.setWebviewActive(tab.id, activeRef.current).catch(() => {});
@@ -471,6 +538,10 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
 
     return () => {
       disposed = true;
+      if (boundsFrame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(boundsFrame);
+      }
+      boundsFrame = null;
       removeTabListener?.();
       removeOpenWindowListener?.();
       observer?.disconnect();
@@ -535,6 +606,49 @@ function IframeTab({ tab, active, onUpdate, onVisit }: {
   );
 }
 
+// Keep native guest components stable while unrelated chrome state changes.
+// Callbacks below use refs to the latest App handlers, so memoization does not
+// freeze navigation or history behavior.
+const MemoizedWebviewTab = memo(WebviewTab);
+const MemoizedTauriWebviewTab = memo(TauriWebviewTab);
+const MemoizedIframeTab = memo(IframeTab);
+const MemoizedStartPage = memo(StartPage);
+
+interface BrowserTabProps {
+  tab: Tab;
+  group?: TabGroup;
+  active: boolean;
+  onSelect: (id: string) => void;
+  onClose: (id: string) => void;
+  onOpenMenu: (id: string, x: number, y: number) => void;
+}
+
+// Identical markup/handlers to the inline tab strip item; memoization only
+// prevents unrelated chrome renders (e.g. address typing) from rebuilding
+// every tab button.
+function BrowserTab({ tab, group, active, onSelect, onClose, onOpenMenu }: BrowserTabProps) {
+  return (
+    <div
+      className={`browser-tab ${active ? 'active' : ''} ${tab.incognito ? 'incognito' : ''} ${tab.pinned ? 'pinned' : ''}`}
+      role="tab"
+      aria-selected={active}
+      onClick={() => onSelect(tab.id)}
+      onAuxClick={(event) => { if (event.button === 1) onClose(tab.id); }}
+      onContextMenu={(event) => { event.preventDefault(); onOpenMenu(tab.id, event.clientX, event.clientY); }}
+    >
+      <Favicon tab={tab} />
+      {tab.pinned && <Pin className="tab-pin-icon" size={11} />}
+      {group && <span className="tab-group-indicator" style={{ background: group.color }} title={group.name} />}
+      {tab.incognito && <span className="tab-incognito-icon" title="Инкогнито"><EyeOff size={12} /></span>}
+      <span className="tab-title">{tab.title}</span>
+      {tab.loading && <span className="tab-loading" />}
+      <button className="tab-close" onClick={(event) => { event.stopPropagation(); onClose(tab.id); }} title="Закрыть вкладку" aria-label="Закрыть вкладку"><X size={13} /></button>
+    </div>
+  );
+}
+
+const MemoizedBrowserTab = memo(BrowserTab);
+
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [tabs, setTabs] = useState<Tab[]>(() => loadTabs(settings.restoreTabs));
@@ -563,17 +677,31 @@ export default function App() {
   const lastVisitRef = useRef(new Map<string, number>());
   const readerRequestRef = useRef(0);
   const promptedPermissionsRef = useRef(new Set<string>());
+  const downloadPendingRef = useRef(new Map<string, DownloadEntry>());
 
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) || tabs[0];
-  const orderedTabs = orderTabs(tabs);
-  const visibleTabs = groupFilter ? orderedTabs.filter((tab) => tab.groupId === groupFilter) : orderedTabs;
-  const tabMenuTab = tabMenu ? tabs.find((tab) => tab.id === tabMenu.tabId) : undefined;
-  const isBookmarked = Boolean(activeTab?.url && bookmarks.some((bookmark) => bookmark.url === activeTab.url));
+  const activeTab = useMemo(
+    () => tabs.find((tab) => tab.id === activeTabId) || tabs[0],
+    [activeTabId, tabs],
+  );
+  const orderedTabs = useMemo(() => orderTabs(tabs), [tabs]);
+  const visibleTabs = useMemo(
+    () => groupFilter ? orderedTabs.filter((tab) => tab.groupId === groupFilter) : orderedTabs,
+    [groupFilter, orderedTabs],
+  );
+  const tabMenuTab = useMemo(
+    () => tabMenu ? tabs.find((tab) => tab.id === tabMenu.tabId) : undefined,
+    [tabMenu, tabs],
+  );
+  const bookmarkUrls = useMemo(() => new Set(bookmarks.map((bookmark) => bookmark.url)), [bookmarks]);
+  const tabGroupsById = useMemo(() => new Map(tabGroups.map((group) => [group.id, group])), [tabGroups]);
+  const isBookmarked = Boolean(
+    activeTab?.url && isWebUrl(activeTab.url) && bookmarkUrls.has(activeTab.url),
+  );
   const nativeKind = nativeWebviewKind();
   // Native child webviews are separate OS widgets. Hide them whenever a React
   // overlay would otherwise be covered by the widget, not just by CSS z-index.
   const nativeOverlay = Boolean(
-    panel || tabSearchOpen || tabMenu || activeTab?.error || (activeTab?.readingMode && activeTab.url),
+    panel || tabSearchOpen || tabMenu || isSettingsTab(activeTab) || activeTab?.error || (activeTab?.readingMode && activeTab.url),
   );
 
   const notify = useCallback((message: string) => {
@@ -582,9 +710,38 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), 3200);
   }, []);
 
+  const changePageZoom = useCallback((direction: 1 | -1) => {
+    setSettings((current) => {
+      const next = Math.round(Math.min(3, Math.max(0.5, current.pageZoom + direction * 0.1)) * 100) / 100;
+      return next === current.pageZoom ? current : { ...current, pageZoom: next };
+    });
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (window.neogara?.toggleFullscreen) {
+        await window.neogara.toggleFullscreen();
+        return;
+      }
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (typeof document.documentElement.requestFullscreen === 'function') {
+        await document.documentElement.requestFullscreen();
+      } else {
+        notify('Полноэкранный режим недоступен в этом контексте');
+      }
+    } catch {
+      notify('Не удалось переключить полноэкранный режим');
+    }
+  }, [notify]);
+
   useEffect(() => {
-    if (nativeKind !== 'electron') return;
+    if (nativeKind !== 'electron' && nativeKind !== 'tauri') return;
     return window.neogara?.onPictureInPicture?.((event: NeogaraPictureInPictureEvent) => {
+      if (event.error) {
+        notify(event.error);
+        return;
+      }
       let tabId: string | null = null;
       for (const [id, view] of webviewRefs.current) {
         try {
@@ -601,10 +758,41 @@ export default function App() {
         ? (current.includes(tabId) ? current : [...current, tabId])
         : current.filter((item) => item !== tabId));
     });
-  }, [nativeKind]);
+  }, [nativeKind, notify]);
+
+  useEffect(() => {
+    if (!window.neogara?.onZoomWheel) return;
+    return window.neogara.onZoomWheel((event) => {
+      if (!event.deltaY) return;
+      const view = webviewRefs.current.get(activeTabId);
+      try {
+        if (view?.getWebContentsId() !== event.webContentsId) return;
+      } catch {
+        return;
+      }
+      changePageZoom(event.deltaY < 0 ? 1 : -1);
+    });
+  }, [activeTabId, changePageZoom]);
 
   const updateTab = useCallback((id: string, patch: Partial<Tab>) => {
-    setTabs((current) => current.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
+    setTabs((current) => {
+      const index = current.findIndex((tab) => tab.id === id);
+      if (index < 0) return current;
+      const tab = current[index];
+      // A native guest can emit one last event while React is replacing its
+      // tab with the internal settings page. Such an event must not turn the
+      // settings tab back into a web tab. Explicit navigation patches (Home)
+      // include internalPage and are allowed through.
+      if (isSettingsTab(tab) && !Object.prototype.hasOwnProperty.call(patch, 'internalPage')) return current;
+      // Native events often repeat the current loading/title/history state.
+      // Keep the existing references in that case so unrelated consumers do
+      // not rerender and persistence effects do not rewrite storage.
+      const updated = mergeTabPatch(tab, patch);
+      if (updated === tab) return current;
+      const next = current.slice();
+      next[index] = updated;
+      return next;
+    });
   }, []);
 
   const registerWebview = useCallback((id: string, element: BrowserView | null) => {
@@ -615,11 +803,7 @@ export default function App() {
   const togglePictureInPicture = useCallback(async () => {
     const targetId = activeTabId;
     const bridge = window.neogara;
-    if (nativeKind === 'tauri') {
-      notify('Picture-in-picture пока не поддерживается в Tauri-версии');
-      return;
-    }
-    if (nativeKind !== 'electron' || !bridge?.togglePictureInPicture) {
+    if ((nativeKind !== 'electron' && nativeKind !== 'tauri') || !bridge?.togglePictureInPicture) {
       notify('Picture-in-picture доступно в desktop-версии');
       return;
     }
@@ -630,7 +814,9 @@ export default function App() {
     } catch {
       // The guest may have been destroyed while the toolbar was rendered.
     }
-    if (typeof contentsId !== 'number') {
+    if (contentsId === undefined
+      || (nativeKind === 'electron' && typeof contentsId !== 'number')
+      || (nativeKind === 'tauri' && typeof contentsId !== 'string')) {
       notify('Вкладка еще не готова для picture-in-picture');
       return;
     }
@@ -672,6 +858,19 @@ export default function App() {
     if (url) recordVisit(url, hostname(url), incognito);
   }, [activeTab?.incognito, groupFilter, recordVisit]);
 
+  const openSettings = useCallback(() => {
+    const existing = tabs.find((tab) => isSettingsTab(tab) && !tab.incognito);
+    if (existing) {
+      setActiveTabId(existing.id);
+      setPanel(null);
+      setTabSearchOpen(false);
+      setTabMenu(null);
+      setAddress(SETTINGS_PAGE_URL);
+      return;
+    }
+    openNewTab(SETTINGS_PAGE_URL, false);
+  }, [openNewTab, tabs]);
+
   const openIncognitoTab = useCallback(() => {
     if (!isDesktop()) {
       notify('Инкогнито доступно в desktop-версии');
@@ -705,7 +904,15 @@ export default function App() {
       return;
     }
     if (groupId && !tabGroups.some((group) => group.id === groupId)) return;
-    setTabs((current) => current.map((item) => item.id === id ? { ...item, groupId } : item));
+    setTabs((current) => {
+      let changed = false;
+      const next = current.map((item) => {
+        if (item.id !== id || item.groupId === groupId) return item;
+        changed = true;
+        return { ...item, groupId };
+      });
+      return changed ? next : current;
+    });
     setGroupFilter(null);
   }, [notify, tabGroups, tabs]);
 
@@ -743,11 +950,13 @@ export default function App() {
       if (value.trim()) notify('Не удалось распознать адрес. Попробуй другой формат.');
       return;
     }
+    const internalPage = internalPageFromUrl(resolved);
     setTabs((current) => current.map((tab) => tab.id === id ? {
       ...tab,
       url: resolved,
-      title: hostname(resolved),
-      loading: true,
+      internalPage,
+      title: internalPage === 'settings' ? 'Настройки' : hostname(resolved),
+      loading: Boolean(!internalPage),
       error: undefined,
       canGoBack: false,
       canGoForward: false,
@@ -763,6 +972,37 @@ export default function App() {
     setReaderLoading(false);
     recordVisit(resolved, hostname(resolved), targetTab?.incognito);
   }, [activeTabId, notify, recordVisit, settings.searchEngine, tabs]);
+
+  // Stable event callbacks let memoized guest components ignore unrelated
+  // chrome renders while still calling the latest App handlers.
+  const navigateRef = useRef(navigate);
+  const openNewTabRef = useRef(openNewTab);
+  const recordVisitRef = useRef(recordVisit);
+  navigateRef.current = navigate;
+  openNewTabRef.current = openNewTab;
+  recordVisitRef.current = recordVisit;
+  const stableNavigate = useCallback<typeof navigate>((value, targetId) => {
+    navigateRef.current(value, targetId);
+  }, []);
+  const stableOpenNewTab = useCallback<typeof openNewTab>((url, incognito, options) => {
+    openNewTabRef.current(url, incognito, options);
+  }, []);
+  const stableRecordVisit = useCallback<typeof recordVisit>((url, title, incognito) => {
+    recordVisitRef.current(url, title, incognito);
+  }, []);
+  const stableSelectTab = useCallback((id: string) => {
+    setActiveTabId(id);
+  }, []);
+  const stableOpenTabMenu = useCallback((id: string, x: number, y: number) => {
+    setTabMenu({ tabId: id, x, y });
+  }, []);
+  const stableSelectTabFromSearch = useCallback((id: string) => {
+    setActiveTabId(id);
+    setTabSearchOpen(false);
+  }, []);
+  const stableCloseTabSearch = useCallback(() => {
+    setTabSearchOpen(false);
+  }, []);
 
   const closeTab = useCallback((id: string) => {
     const index = tabs.findIndex((tab) => tab.id === id);
@@ -793,6 +1033,12 @@ export default function App() {
     }
   }, [activeTabId, groupFilter, tabs]);
 
+  const closeTabRef = useRef(closeTab);
+  closeTabRef.current = closeTab;
+  const stableCloseTab = useCallback((id: string) => {
+    closeTabRef.current(id);
+  }, []);
+
   const goBack = useCallback(() => {
     const view = webviewRefs.current.get(activeTabId);
     if (view?.canGoBack()) view.goBack();
@@ -806,7 +1052,7 @@ export default function App() {
   }, [activeTabId]);
 
   const reload = useCallback(() => {
-    if (!activeTab?.url) return;
+    if (!activeTab?.url || isSettingsTab(activeTab)) return;
     const view = webviewRefs.current.get(activeTabId);
     if (view) view.reload();
     else updateTab(activeTabId, { reloadToken: activeTab.reloadToken + 1, loading: true, error: undefined });
@@ -815,7 +1061,7 @@ export default function App() {
   const openHome = useCallback(() => {
     const configured = settings.homePageUrl.trim();
     if (!configured) {
-      updateTab(activeTabId, { url: null, title: '', loading: false, error: undefined, canGoBack: false, canGoForward: false, favicon: undefined, readingMode: false });
+      updateTab(activeTabId, { url: null, internalPage: undefined, title: '', loading: false, error: undefined, canGoBack: false, canGoForward: false, favicon: undefined, readingMode: false });
       setAddress('');
       setPanel(null);
       readerRequestRef.current += 1;
@@ -837,7 +1083,7 @@ export default function App() {
       notify('В инкогнито закладки не сохраняются');
       return;
     }
-    if (!activeTab?.url) {
+    if (!activeTab?.url || !isWebUrl(activeTab.url)) {
       notify('Сначала открой страницу, которую хочешь сохранить');
       return;
     }
@@ -928,11 +1174,14 @@ export default function App() {
   }, [notify]);
 
   const removeDownload = useCallback((id: string) => {
+    downloadPendingRef.current.delete(id);
     setDownloads((current) => current.filter((download) => download.id !== id));
   }, []);
 
   const updateSitePermission = useCallback((site: string, key: SitePermissionKey, choice: PermissionChoice | 'inherit') => {
     setSitePermissions((current) => {
+      const existingRule = current[site]?.[key];
+      if (choice === 'inherit' ? existingRule === undefined : existingRule === choice) return current;
       const rules = { ...current[site] };
       if (choice === 'inherit') delete rules[key];
       else rules[key] = choice;
@@ -952,6 +1201,7 @@ export default function App() {
 
   const removeSitePermissions = useCallback((site: string) => {
     setSitePermissions((current) => {
+      if (!Object.prototype.hasOwnProperty.call(current, site)) return current;
       const next = { ...current };
       delete next[site];
       return next;
@@ -997,6 +1247,40 @@ export default function App() {
     if (!isWebUrl(url)) return;
     if (window.neogara) await window.neogara.openExternal(url);
     else window.open(url, '_blank', 'noopener,noreferrer');
+  }, []);
+
+  // Stable wrappers keep the memoized ReaderView from rerendering its article
+  // blocks for unrelated chrome state changes.
+  const loadReaderRef = useRef(loadReader);
+  const openExternalRef = useRef(openExternal);
+  loadReaderRef.current = loadReader;
+  openExternalRef.current = openExternal;
+  const stableLoadReader = useCallback(() => {
+    void loadReaderRef.current();
+  }, []);
+  const stableOpenExternal = useCallback((url: string) => {
+    void openExternalRef.current(url);
+  }, []);
+
+  // Stable panel callbacks keep memoized panels from rerendering on unrelated
+  // tab/chrome updates while still invoking the latest App handlers.
+  const toggleBookmarkRef = useRef(toggleBookmark);
+  const importBookmarksRef = useRef(importBookmarks);
+  const exportBookmarksRef = useRef(exportBookmarks);
+  toggleBookmarkRef.current = toggleBookmark;
+  importBookmarksRef.current = importBookmarks;
+  exportBookmarksRef.current = exportBookmarks;
+  const stableToggleBookmark = useCallback(() => {
+    toggleBookmarkRef.current();
+  }, []);
+  const stableImportBookmarks = useCallback((file: File) => {
+    void importBookmarksRef.current(file);
+  }, []);
+  const stableExportBookmarks = useCallback((format: 'json' | 'html') => {
+    void exportBookmarksRef.current(format);
+  }, []);
+  const removeBookmark = useCallback((id: string) => {
+    setBookmarks((current) => current.filter((bookmark) => bookmark.id !== id));
   }, []);
 
   const openDownloadsFolder = useCallback(async () => {
@@ -1160,14 +1444,54 @@ export default function App() {
   }, [activeTabId, activeTab?.url]);
   useEffect(() => {
     if (!window.neogara?.onDownload) return;
-    return window.neogara.onDownload((event: NeogaraDownloadEvent) => {
+    const pending = downloadPendingRef.current;
+    let frame: number | null = null;
+    const flush = () => {
+      frame = null;
+      if (!pending.size) return;
+      const batch = [...pending.values()];
+      pending.clear();
+      setDownloads((current) => {
+        let next = current;
+        for (const entry of batch) {
+          const index = next.findIndex((item) => item.id === entry.id);
+          if (index < 0) {
+            next = [entry, ...next];
+            continue;
+          }
+          const existing = next[index];
+          const keys = Object.keys(entry) as Array<keyof DownloadEntry>;
+          const unchanged = keys.length === Object.keys(existing).length
+            && keys.every((key) => Object.is(existing[key], entry[key]));
+          if (unchanged) continue;
+          if (next === current) next = next.slice();
+          next[index] = entry;
+        }
+        return next;
+      });
+    };
+    const schedule = () => {
+      if (frame !== null) return;
+      if (typeof requestAnimationFrame !== 'function') {
+        flush();
+        return;
+      }
+      frame = requestAnimationFrame(flush);
+    };
+    const removeListener = window.neogara.onDownload((event: NeogaraDownloadEvent) => {
       const { type: _type, incognito, ...entry } = event;
       if (incognito) return;
-      setDownloads((current) => {
-        const exists = current.some((item) => item.id === entry.id);
-        return exists ? current.map((item) => item.id === entry.id ? entry : item) : [entry, ...current];
-      });
+      pending.set(entry.id, entry);
+      schedule();
     });
+    return () => {
+      if (frame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame);
+      }
+      frame = null;
+      pending.clear();
+      removeListener?.();
+    };
   }, []);
   useEffect(() => {
     if (!window.neogara?.onPermissionRequest) return;
@@ -1190,6 +1514,11 @@ export default function App() {
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       if (target?.dataset?.shortcutCapture === 'true') return;
+      if (event.key.toLowerCase() === 'f11') {
+        event.preventDefault();
+        void toggleFullscreen();
+        return;
+      }
       const shortcuts = settings.shortcuts;
       for (const action of SHORTCUT_ACTIONS) {
         if (!matchesShortcut(event, action, shortcuts)) continue;
@@ -1205,7 +1534,7 @@ export default function App() {
           case 'closeTab': if (activeTabId) closeTab(activeTabId); break;
           case 'bookmark': toggleBookmark(); break;
           case 'history': setPanel('history'); break;
-          case 'settings': setPanel('settings'); break;
+          case 'settings': openSettings(); break;
           case 'tabSearch':
             setTabSearchOpen(true);
             setPanel(null);
@@ -1237,35 +1566,34 @@ export default function App() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTabId, closeTab, goBack, goForward, openIncognitoTab, openNewTab, reload, settings.shortcuts, tabs, toggleBookmark]);
+  }, [activeTabId, closeTab, goBack, goForward, openIncognitoTab, openNewTab, openSettings, reload, settings.shortcuts, tabs, toggleBookmark, toggleFullscreen]);
+
+  useEffect(() => {
+    const onWheel = (event: WheelEvent) => {
+      if ((!event.ctrlKey && !event.metaKey) || !event.deltaY) return;
+      event.preventDefault();
+      changePageZoom(event.deltaY < 0 ? 1 : -1);
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [changePageZoom]);
 
   return (
     <div className="browser-shell">
       <header className="chrome">
           <div className="tabstrip" data-tauri-drag-region="deep">
             <div className="tabs" role="tablist" aria-label="Вкладки" data-tauri-drag-region={false}>
-            {visibleTabs.map((tab) => {
-              const group = tabGroups.find((item) => item.id === tab.groupId);
-              return (
-                <div
-                  key={tab.id}
-                  className={`browser-tab ${tab.id === activeTabId ? 'active' : ''} ${tab.incognito ? 'incognito' : ''} ${tab.pinned ? 'pinned' : ''}`}
-                  role="tab"
-                  aria-selected={tab.id === activeTabId}
-                  onClick={() => setActiveTabId(tab.id)}
-                  onAuxClick={(event) => { if (event.button === 1) closeTab(tab.id); }}
-                  onContextMenu={(event) => { event.preventDefault(); setTabMenu({ tabId: tab.id, x: event.clientX, y: event.clientY }); }}
-                >
-                  <Favicon tab={tab} />
-                  {tab.pinned && <Pin className="tab-pin-icon" size={11} />}
-                  {group && <span className="tab-group-indicator" style={{ background: group.color }} title={group.name} />}
-                  {tab.incognito && <span className="tab-incognito-icon" title="Инкогнито"><EyeOff size={12} /></span>}
-                  <span className="tab-title">{tab.title}</span>
-                  {tab.loading && <span className="tab-loading" />}
-                  <button className="tab-close" onClick={(event) => { event.stopPropagation(); closeTab(tab.id); }} title="Закрыть вкладку" aria-label="Закрыть вкладку"><X size={13} /></button>
-                </div>
-              );
-            })}
+            {visibleTabs.map((tab) => (
+              <MemoizedBrowserTab
+                key={tab.id}
+                tab={tab}
+                group={tab.groupId ? tabGroupsById.get(tab.groupId) : undefined}
+                active={tab.id === activeTabId}
+                onSelect={stableSelectTab}
+                onClose={stableCloseTab}
+                onOpenMenu={stableOpenTabMenu}
+              />
+            ))}
           </div>
           {tabGroups.length > 0 && <select className="tab-group-filter no-drag" data-tauri-drag-region={false} value={groupFilter || 'all'} onChange={(event) => changeGroupFilter(event.target.value)} aria-label="Фильтр групп вкладок"><option value="all">Все группы</option>{tabGroups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}</select>}
           <button className="new-tab-button no-drag" data-tauri-drag-region={false} onClick={() => openNewTab()} title={`Новая вкладка (${shortcutLabel(settings.shortcuts.newTab)})`} aria-label="Новая вкладка"><Plus size={17} /></button>
@@ -1290,7 +1618,7 @@ export default function App() {
             {settings.showHomeButton && <IconButton label="Домашняя страница" onClick={openHome}><Home size={17} /></IconButton>}
             <IconButton label={`Назад (${shortcutLabel(settings.shortcuts.back)})`} onClick={goBack} disabled={!activeTab?.canGoBack && isDesktop()}><ArrowLeft size={18} /></IconButton>
             <IconButton label={`Вперёд (${shortcutLabel(settings.shortcuts.forward)})`} onClick={goForward} disabled={!activeTab?.canGoForward && isDesktop()}><ArrowRight size={18} /></IconButton>
-            <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
+            <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url || isSettingsTab(activeTab)}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
           </div>
           <form
             className={`address-bar ${addressFocused ? 'focused' : ''}`}
@@ -1318,16 +1646,14 @@ export default function App() {
               disabled={activeTab?.incognito}
               className="bookmark-button"
             ><Star size={18} fill={isBookmarked ? 'currentColor' : 'none'} /></IconButton>
-            <IconButton label={activeTab?.readingMode ? 'Выйти из режима чтения' : 'Режим чтения'} onClick={toggleReader} active={activeTab?.readingMode} disabled={!activeTab?.url} className="reader-button"><BookOpen size={18} /></IconButton>
+            <IconButton label={activeTab?.readingMode ? 'Выйти из режима чтения' : 'Режим чтения'} onClick={toggleReader} active={activeTab?.readingMode} disabled={!activeTab?.url || !isWebUrl(activeTab.url)} className="reader-button"><BookOpen size={18} /></IconButton>
             <IconButton
-              label={nativeKind === 'tauri'
-                ? 'Picture-in-picture недоступен в Tauri-версии'
-                : activeTab && pipTabIds.includes(activeTab.id)
-                  ? 'Вернуть видео в вкладку'
-                  : 'Открыть видео в picture-in-picture'}
+              label={activeTab && pipTabIds.includes(activeTab.id)
+                ? 'Вернуть видео в вкладку'
+                : 'Открыть видео в picture-in-picture'}
               onClick={() => void togglePictureInPicture()}
               active={Boolean(activeTab && pipTabIds.includes(activeTab.id))}
-              disabled={!isDesktop() || !activeTab?.url}
+              disabled={!isDesktop() || !activeTab?.url || !isWebUrl(activeTab.url)}
               className="pip-button"
             ><PictureInPicture2 size={18} /></IconButton>
             <IconButton label="Разрешения сайтов" onClick={openPermissions} active={panel === 'permissions'} className="permissions-button"><ShieldCheck size={18} /></IconButton>
@@ -1335,11 +1661,11 @@ export default function App() {
             <IconButton label={`История (${shortcutLabel(settings.shortcuts.history)})`} onClick={() => setPanel(panel === 'history' ? null : 'history')} active={panel === 'history'}><History size={18} /></IconButton>
             <IconButton label="Закладки" onClick={() => setPanel(panel === 'bookmarks' ? null : 'bookmarks')} active={panel === 'bookmarks'}><BookmarkIcon size={18} /></IconButton>
             <IconButton label="Загрузки" onClick={() => setPanel(panel === 'downloads' ? null : 'downloads')} active={panel === 'downloads'}><Download size={18} /></IconButton>
-            <IconButton label={`Настройки (${shortcutLabel(settings.shortcuts.settings)})`} onClick={() => setPanel(panel === 'settings' ? null : 'settings')} active={panel === 'settings'}><SettingsIcon size={18} /></IconButton>
+            <IconButton label={`Настройки (${shortcutLabel(settings.shortcuts.settings)})`} onClick={openSettings} active={isSettingsTab(activeTab)}><SettingsIcon size={18} /></IconButton>
           </div>
         </div>
         <div className={`loading-line ${activeTab?.loading ? 'visible' : ''}`}><span /></div>
-        {settings.showBookmarksBar && activeTab?.url && (
+        {settings.showBookmarksBar && activeTab?.url && isWebUrl(activeTab.url) && (
           <div className="bookmarks-bar">
             {bookmarks.length ? bookmarks.slice(0, 8).map((bookmark) => <button key={bookmark.id} onClick={() => navigate(bookmark.url)}><BookmarkIcon size={12} /><span>{bookmark.title || hostname(bookmark.url)}</span></button>) : <span className="bookmarks-empty">Сохраняй важные страницы звёздочкой</span>}
           </div>
@@ -1348,79 +1674,43 @@ export default function App() {
 
       <div className="browser-content">
         {tabs.map((tab) => {
-          if (!tab.url) return null;
+          if (!tab.url || isSettingsTab(tab)) return null;
           if (nativeKind === 'tauri') {
             return (
-              <TauriWebviewTab
+              <MemoizedTauriWebviewTab
                 key={tab.id}
                 tab={tab}
                 active={tab.id === activeTabId && !nativeOverlay}
                 register={registerWebview}
                 onUpdate={updateTab}
-                onVisit={recordVisit}
-                onNewTab={openNewTab}
-                onNavigate={(url) => navigate(url, tab.id)}
+                onVisit={stableRecordVisit}
+                onNewTab={stableOpenNewTab}
+                onNavigate={stableNavigate}
                 openInNewTab={settings.openLinksInNewTab}
               />
             );
           }
           if (nativeKind === 'electron') {
             return (
-              <WebviewTab
+              <MemoizedWebviewTab
                 key={tab.id}
                 tab={tab}
-                active={tab.id === activeTabId}
+                active={tab.id === activeTabId && !nativeOverlay}
                 register={registerWebview}
                 onUpdate={updateTab}
-                onVisit={recordVisit}
-                onNewTab={openNewTab}
-                onNavigate={(url) => navigate(url, tab.id)}
+                onVisit={stableRecordVisit}
+                onNewTab={stableOpenNewTab}
+                onNavigate={stableNavigate}
                 openInNewTab={settings.openLinksInNewTab}
               />
             );
           }
-          return <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId} onUpdate={updateTab} onVisit={recordVisit} />;
+          return <MemoizedIframeTab key={tab.id} tab={tab} active={tab.id === activeTabId && !nativeOverlay} onUpdate={updateTab} onVisit={stableRecordVisit} />;
         })}
 
-        {activeTab?.readingMode && activeTab.url && <ReaderView tab={activeTab} content={readerContent} loading={readerLoading} error={readerError} onClose={toggleReader} onRetry={() => void loadReader()} onOpenExternal={(url) => void openExternal(url)} />}
-        {activeTab && !activeTab.url && <StartPage key={activeTab.id} onNavigate={(value) => navigate(value)} />}
-        {activeTab?.error && (
-          <div className="error-page">
-            <div className="error-card"><span className="error-icon"><XCircle size={28} /></span><span className="section-eyebrow">НЕ ПОЛУЧИЛОСЬ</span><h2>Страница не загрузилась</h2><p>{activeTab.error}</p><div className="error-actions"><button className="primary-button" onClick={reload}><RotateCw size={16} /> Попробовать снова</button><button className="secondary-button" onClick={() => activeTab.url && openExternal(activeTab.url)}><ExternalLink size={16} /> Открыть в системе</button></div></div>
-          </div>
-        )}
-        {!isDesktop() && activeTab?.url && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
-      </div>
-
-      {panel && panel !== 'settings' && (
-        <div className="panel-scrim" onClick={() => setPanel(null)}>
-          <aside className="side-panel" onClick={(event) => event.stopPropagation()}>
-            <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть панель"><X size={18} /></button>
-            {panel === 'history' && <HistoryPanel entries={history} onNavigate={(url) => navigate(url)} onClear={clearHistory} />}
-            {panel === 'bookmarks' && <BookmarksPanel
-              bookmarks={bookmarks}
-              folders={bookmarkFolders}
-              currentUrl={activeTab?.incognito ? null : (activeTab?.url || null)}
-              onNavigate={(url) => navigate(url)}
-              onRemove={(id) => setBookmarks((current) => current.filter((bookmark) => bookmark.id !== id))}
-              onAdd={toggleBookmark}
-              onImport={(file) => void importBookmarks(file)}
-              onExport={(format) => void exportBookmarks(format)}
-              onCreateFolder={createBookmarkFolder}
-              onUpdateFolder={updateBookmarkFolder}
-              onDeleteFolder={deleteBookmarkFolder}
-              onMoveBookmark={moveBookmark}
-            />}
-            {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} onControl={controlDownload} onRemove={removeDownload} desktop={isDesktop() && Boolean(window.neogara?.controlDownload)} />}
-            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} defaultPermissions={settings.defaultPermissions} supportedPermissions={supportedPermissions} desktop={isDesktop()} nativeKind={nativeKind} onChange={updateSitePermission} onDefaultChange={updateDefaultPermission} onRemove={removeSitePermissions} />}
-          </aside>
-        </div>
-      )}
-
-      {panel === 'settings' && (
-        <div className="modal-scrim" onClick={() => setPanel(null)}>
-          <div className="settings-modal" onClick={(event) => event.stopPropagation()}>
-            <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть настройки"><X size={18} /></button>
+        {activeTab && isSettingsTab(activeTab) && (
+          <section className="settings-tab-page" aria-label="Настройки">
+            <button type="button" className="panel-close icon-button settings-tab-close" onClick={() => closeTab(activeTab.id)} aria-label="Закрыть настройки"><X size={18} /></button>
             <SettingsPanel
               settings={settings}
               onChange={setSettings}
@@ -1433,16 +1723,50 @@ export default function App() {
               onOpenDownloadsFolder={openDownloadsFolder}
               onOpenIncognito={openIncognitoTab}
               onOpenPermissions={openPermissions}
-              currentUrl={activeTab?.url || null}
+              currentUrl={null}
               desktop={isDesktop()}
               nativeKind={nativeKind}
               adBlockerSupported={nativeKind === 'electron'}
             />
+          </section>
+        )}
+
+        {activeTab?.readingMode && activeTab.url && <ReaderView tab={activeTab} content={readerContent} loading={readerLoading} error={readerError} onClose={toggleReader} onRetry={stableLoadReader} onOpenExternal={stableOpenExternal} />}
+        {activeTab && !activeTab.url && <MemoizedStartPage key={activeTab.id} onNavigate={stableNavigate} />}
+        {activeTab?.error && (
+          <div className="error-page">
+            <div className="error-card"><span className="error-icon"><XCircle size={28} /></span><span className="section-eyebrow">НЕ ПОЛУЧИЛОСЬ</span><h2>Страница не загрузилась</h2><p>{activeTab.error}</p><div className="error-actions"><button className="primary-button" onClick={reload}><RotateCw size={16} /> Попробовать снова</button><button className="secondary-button" onClick={() => activeTab.url && openExternal(activeTab.url)}><ExternalLink size={16} /> Открыть в системе</button></div></div>
           </div>
+        )}
+        {!isDesktop() && activeTab?.url && !isSettingsTab(activeTab) && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
+      </div>
+
+      {panel && panel !== 'settings' && (
+        <div className="panel-scrim" onClick={() => setPanel(null)}>
+          <aside className="side-panel" onClick={(event) => event.stopPropagation()}>
+            <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть панель"><X size={18} /></button>
+            {panel === 'history' && <HistoryPanel entries={history} onNavigate={stableNavigate} onClear={clearHistory} />}
+            {panel === 'bookmarks' && <BookmarksPanel
+              bookmarks={bookmarks}
+              folders={bookmarkFolders}
+              currentUrl={activeTab?.incognito ? null : (activeTab?.url || null)}
+              onNavigate={stableNavigate}
+              onRemove={removeBookmark}
+              onAdd={stableToggleBookmark}
+              onImport={stableImportBookmarks}
+              onExport={stableExportBookmarks}
+              onCreateFolder={createBookmarkFolder}
+              onUpdateFolder={updateBookmarkFolder}
+              onDeleteFolder={deleteBookmarkFolder}
+              onMoveBookmark={moveBookmark}
+            />}
+            {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} onControl={controlDownload} onRemove={removeDownload} desktop={isDesktop() && Boolean(window.neogara?.controlDownload)} />}
+            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} defaultPermissions={settings.defaultPermissions} supportedPermissions={supportedPermissions} desktop={isDesktop()} nativeKind={nativeKind} onChange={updateSitePermission} onDefaultChange={updateDefaultPermission} onRemove={removeSitePermissions} />}
+          </aside>
         </div>
       )}
 
-      {tabSearchOpen && <TabSearch tabs={orderedTabs} groups={tabGroups} activeTabId={activeTabId} onSelect={(id) => { setActiveTabId(id); setTabSearchOpen(false); }} onCloseTab={closeTab} onClose={() => setTabSearchOpen(false)} />}
+      {tabSearchOpen && <TabSearch tabs={orderedTabs} groups={tabGroups} activeTabId={activeTabId} onSelect={stableSelectTabFromSearch} onCloseTab={stableCloseTab} onClose={stableCloseTabSearch} />}
       {tabMenu && tabMenuTab && <TabContextMenu
         tab={tabMenuTab}
         groups={tabGroups}

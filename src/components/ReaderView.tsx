@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { BookOpen, ExternalLink, RotateCw, X } from 'lucide-react';
 import type { ReaderContent, Tab } from '../types';
 
@@ -11,7 +12,7 @@ interface ReaderViewProps {
   onOpenExternal: (url: string) => void;
 }
 
-export default function ReaderView({ tab, content, loading, error, onClose, onRetry, onOpenExternal }: ReaderViewProps) {
+function ReaderView({ tab, content, loading, error, onClose, onRetry, onOpenExternal }: ReaderViewProps) {
   return (
     <section className="reader-view" aria-label="Режим чтения">
       <header className="reader-toolbar">
@@ -42,3 +43,5 @@ export default function ReaderView({ tab, content, loading, error, onClose, onRe
     </section>
   );
 }
+
+export default memo(ReaderView);
