@@ -44,16 +44,21 @@ import {
   makeId,
   resolveAddress,
 } from './lib/browser';
-import { normalizeAdBlockExceptions, normalizeSitePermissions } from './lib/permissions';
-import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, matchesShortcut, normalizeShortcutMap, shortcutLabel } from './lib/shortcuts';
+import { normalizeSitePermissions } from './lib/permissions';
+import { createDefaultSettings, normalizeSettings } from './lib/settings';
+import { SHORTCUT_ACTIONS, matchesShortcut, shortcutLabel } from './lib/shortcuts';
 import { normalizeTabGroups, orderTabs } from './lib/tabs';
+import { TauriWebviewHandle } from './lib/tauriWebview';
 import type {
   Bookmark,
   BookmarkFolder,
   DownloadEntry,
   HistoryEntry,
+  NativeWebviewBounds,
   NeogaraDownloadEvent,
   NeogaraOpenWindowEvent,
+  NeogaraTabEvent,
+  NeogaraViewId,
   Panel,
   PermissionChoice,
   ReaderContent,
@@ -64,31 +69,37 @@ import type {
   TabGroup,
 } from './types';
 
-const DEFAULT_SETTINGS: Settings = {
-  theme: 'dark',
-  searchEngine: 'brave',
-  adBlocker: true,
-  adBlockExceptions: [],
-  saveHistory: true,
-  restoreTabs: true,
-  showBookmarksBar: false,
-  openLinksInNewTab: true,
-  shortcuts: { ...DEFAULT_SHORTCUTS },
-};
-
 const WebViewTag = 'webview' as unknown as React.ElementType;
-const isDesktop = typeof window !== 'undefined' && Boolean(window.neogara);
 
-interface WebViewElement extends HTMLElement {
-  src: string;
+type NativeWebviewKind = 'electron' | 'tauri';
+
+function nativeWebviewKind(): NativeWebviewKind | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.neogara;
+  if (!bridge || bridge.nativeWebviews === false) return null;
+  if (bridge.kind === 'tauri') return 'tauri';
+  // Older Electron preloads did not have a kind field; retain compatibility.
+  return 'electron';
+}
+
+function isDesktop(): boolean {
+  return nativeWebviewKind() !== null;
+}
+
+interface BrowserView {
   getURL: () => string;
   getTitle: () => string;
-  getWebContentsId: () => number;
+  getWebContentsId: () => NeogaraViewId;
   canGoBack: () => boolean;
   canGoForward: () => boolean;
   goBack: () => void;
   goForward: () => void;
   reload: () => void;
+}
+
+interface WebViewElement extends HTMLElement, BrowserView {
+  src: string;
+  getWebContentsId: () => number;
   stop: () => void;
 }
 
@@ -152,16 +163,16 @@ export function loadTabs(restore = true): Tab[] {
 }
 
 export function loadSettings(): Settings {
-  const stored = readStorage<Partial<Settings>>('neogara.settings', {});
-  const storedSettings = stored && typeof stored === 'object' ? stored : {};
-  const settings: Settings = { ...DEFAULT_SETTINGS, ...storedSettings };
+  const stored = readStorage<unknown>('neogara.settings', {});
+  const storedSettings = stored && typeof stored === 'object' && !Array.isArray(stored)
+    ? stored as Record<string, unknown>
+    : {};
+  const settings = normalizeSettings(storedSettings);
   // Settings saved before the ad blocker was introduced may still contain the
   // old Yandex default. Migrate that legacy value once; later choices persist.
-  if (!('adBlocker' in storedSettings) && settings.searchEngine === 'yandex') {
+  if (!Object.prototype.hasOwnProperty.call(storedSettings, 'adBlocker') && storedSettings.searchEngine === 'yandex') {
     settings.searchEngine = 'brave';
   }
-  settings.adBlockExceptions = normalizeAdBlockExceptions(settings.adBlockExceptions);
-  settings.shortcuts = normalizeShortcutMap(storedSettings.shortcuts);
   return settings;
 }
 
@@ -203,7 +214,7 @@ function Favicon({ tab }: { tab: Tab }) {
 interface WebviewTabProps {
   tab: Tab;
   active: boolean;
-  register: (id: string, element: WebViewElement | null) => void;
+  register: (id: string, element: BrowserView | null) => void;
   onUpdate: (id: string, patch: Partial<Tab>) => void;
   onVisit: (url: string, title?: string, incognito?: boolean) => void;
   onNewTab: (url: string, incognito?: boolean) => void;
@@ -223,12 +234,13 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
     let registeredContentsId: number | null = null;
 
     const registerWindowHandler = () => {
-      if (!window.neogara) return;
+      const bridge = window.neogara;
+      if (!bridge?.registerWebview) return;
       try {
         const contentsId = element.getWebContentsId();
         if (registeredContentsId === contentsId) return;
         registeredContentsId = contentsId;
-        void window.neogara.registerWebview(contentsId).catch(() => {
+        void bridge.registerWebview(contentsId).catch(() => {
           registeredContentsId = null;
         });
       } catch {
@@ -248,7 +260,7 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
         // Ignore events from a guest that has already been destroyed.
       }
     };
-    const removeOpenWindowListener = window.neogara?.onOpenWindow(openWindowEvent);
+    const removeOpenWindowListener = window.neogara?.onOpenWindow?.(openWindowEvent);
 
     const sync = () => {
       registerWindowHandler();
@@ -328,7 +340,170 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
   );
 }
 
-function IframeTab({ tab, active, onUpdate }: { tab: Tab; active: boolean; onUpdate: (id: string, patch: Partial<Tab>) => void }) {
+function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavigate, openInNewTab }: WebviewTabProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const handleRef = useRef<TauriWebviewHandle | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const handlers = useRef({ onUpdate, onVisit, onNewTab, onNavigate, openInNewTab });
+  handlers.current = { onUpdate, onVisit, onNewTab, onNavigate, openInNewTab };
+
+  if (!handleRef.current) {
+    handleRef.current = new TauriWebviewHandle(
+      tab.id,
+      tab.url || '',
+      tab.title,
+      () => window.neogara,
+    );
+  }
+  const handle = handleRef.current;
+
+  useEffect(() => {
+    let disposed = false;
+    const element = containerRef.current;
+    const bridge = window.neogara;
+    if (!bridge?.createWebview || !element) return;
+
+    const removeTabListener = bridge.onTabEvent?.((event: NeogaraTabEvent) => {
+      if (disposed || event.webContentsId !== tab.id) return;
+      handle.applyEvent(event);
+      const patch: Partial<Tab> = {
+        canGoBack: handle.canGoBack(),
+        canGoForward: handle.canGoForward(),
+      };
+      switch (event.type) {
+        case 'started':
+          patch.loading = true;
+          patch.error = undefined;
+          break;
+        case 'navigated':
+          if (event.url) patch.url = event.url;
+          patch.title = event.title || (event.url ? hostname(event.url) : handle.getTitle());
+          patch.loading = true;
+          patch.error = undefined;
+          patch.readingMode = false;
+          break;
+        case 'loaded':
+          if (event.url) patch.url = event.url;
+          patch.title = event.title || handle.getTitle() || (event.url ? hostname(event.url) : '');
+          patch.loading = false;
+          patch.error = undefined;
+          break;
+        case 'title':
+          patch.title = event.title || handle.getTitle();
+          break;
+        case 'error':
+          patch.loading = false;
+          patch.error = event.error || 'Не удалось загрузить страницу';
+          break;
+      }
+      handlers.current.onUpdate(tab.id, patch);
+      if ((event.type === 'navigated' || event.type === 'loaded') && event.url && isWebUrl(event.url)) {
+        handlers.current.onVisit(event.url, event.title || handle.getTitle() || hostname(event.url), tab.incognito);
+      }
+    });
+    const removeOpenWindowListener = bridge.onOpenWindow?.((event) => {
+      if (disposed || event.webContentsId !== tab.id || !isWebUrl(event.url)) return;
+      if (handlers.current.openInNewTab) handlers.current.onNewTab(event.url, Boolean(tab.incognito));
+      else handlers.current.onNavigate(event.url);
+    });
+
+    const syncBounds = () => {
+      if (disposed) return;
+      const current = containerRef.current;
+      const currentBridge = window.neogara;
+      if (!current || !currentBridge?.setWebviewBounds) return;
+      const rect = current.getBoundingClientRect();
+      const bounds: NativeWebviewBounds = {
+        x: rect.left,
+        y: rect.top,
+        width: Math.max(0, rect.width),
+        height: Math.max(0, rect.height),
+      };
+      void currentBridge.setWebviewBounds(tab.id, bounds).catch(() => {});
+    };
+
+    const create = async () => {
+      const rect = element.getBoundingClientRect();
+      try {
+        await bridge.createWebview?.({
+          label: tab.id,
+          url: tab.url || '',
+          x: rect.left,
+          y: rect.top,
+          width: Math.max(0, rect.width),
+          height: Math.max(0, rect.height),
+          incognito: Boolean(tab.incognito),
+          active: activeRef.current,
+        });
+        if (disposed) return;
+        register(tab.id, handle);
+        if (bridge.setWebviewActive) {
+          await bridge.setWebviewActive(tab.id, activeRef.current).catch(() => {});
+        }
+        if (disposed) return;
+        syncBounds();
+      } catch (error) {
+        if (!disposed) {
+          handlers.current.onUpdate(tab.id, {
+            loading: false,
+            error: error instanceof Error ? error.message : 'Не удалось создать native webview',
+          });
+        }
+      }
+    };
+    void create();
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncBounds);
+      observer.observe(element);
+    }
+    window.addEventListener('resize', syncBounds);
+
+    return () => {
+      disposed = true;
+      removeTabListener?.();
+      removeOpenWindowListener?.();
+      observer?.disconnect();
+      window.removeEventListener('resize', syncBounds);
+      register(tab.id, null);
+      if (window.neogara?.destroyWebview) void window.neogara.destroyWebview(tab.id).catch(() => {});
+    };
+  }, [tab.id, tab.incognito, register]);
+
+  useEffect(() => {
+    if (!window.neogara?.setWebviewActive) return;
+    void window.neogara.setWebviewActive(tab.id, active).catch(() => {});
+  }, [active, tab.id]);
+
+  useEffect(() => {
+    if (!tab.url || handle.getURL() === tab.url) return;
+    handle.setURL(tab.url);
+    if (window.neogara?.navigateWebview) {
+      void window.neogara.navigateWebview(tab.id, tab.url).catch(() => {
+        handlers.current.onUpdate(tab.id, { loading: false, error: 'Не удалось открыть страницу' });
+      });
+    }
+  }, [tab.id, tab.url]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`page-frame tauri-frame ${active ? 'is-active' : ''}`}
+      aria-label={tab.title}
+      data-tauri-drag-region={false}
+    />
+  );
+}
+
+function IframeTab({ tab, active, onUpdate, onVisit }: {
+  tab: Tab;
+  active: boolean;
+  onUpdate: (id: string, patch: Partial<Tab>) => void;
+  onVisit: (url: string, title?: string) => void;
+}) {
+  const loadedStateRef = useRef<{ url: string; reloadToken: number } | null>(null);
   return (
     <iframe
       key={`${tab.id}-${tab.reloadToken}`}
@@ -337,7 +512,17 @@ function IframeTab({ tab, active, onUpdate }: { tab: Tab; active: boolean; onUpd
       title={tab.title}
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
       referrerPolicy="no-referrer"
-      onLoad={() => onUpdate(tab.id, { loading: false })}
+      onLoad={() => {
+        onUpdate(tab.id, { loading: false });
+        const url = tab.url;
+        // An iframe can navigate internally without changing the parent tab's
+        // URL. Only record a newly explicit URL, not every iframe load event.
+        const previous = loadedStateRef.current;
+        if (url && (previous?.url !== url || previous?.reloadToken !== tab.reloadToken)) {
+          loadedStateRef.current = { url, reloadToken: tab.reloadToken };
+          onVisit(url, tab.title);
+        }
+      }}
     />
   );
 }
@@ -362,7 +547,7 @@ export default function App() {
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const webviewRefs = useRef(new Map<string, WebViewElement>());
+  const webviewRefs = useRef(new Map<string, BrowserView>());
   const addressRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastVisitRef = useRef(new Map<string, number>());
@@ -374,6 +559,12 @@ export default function App() {
   const visibleTabs = groupFilter ? orderedTabs.filter((tab) => tab.groupId === groupFilter) : orderedTabs;
   const tabMenuTab = tabMenu ? tabs.find((tab) => tab.id === tabMenu.tabId) : undefined;
   const isBookmarked = Boolean(activeTab?.url && bookmarks.some((bookmark) => bookmark.url === activeTab.url));
+  const nativeKind = nativeWebviewKind();
+  // Native child webviews are separate OS widgets. Hide them whenever a React
+  // overlay would otherwise be covered by the widget, not just by CSS z-index.
+  const nativeOverlay = Boolean(
+    panel || tabSearchOpen || tabMenu || activeTab?.error || (activeTab?.readingMode && activeTab.url),
+  );
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -385,7 +576,7 @@ export default function App() {
     setTabs((current) => current.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
   }, []);
 
-  const registerWebview = useCallback((id: string, element: WebViewElement | null) => {
+  const registerWebview = useCallback((id: string, element: BrowserView | null) => {
     if (element) webviewRefs.current.set(id, element);
     else webviewRefs.current.delete(id);
   }, []);
@@ -418,7 +609,7 @@ export default function App() {
   }, [activeTab?.incognito, groupFilter, recordVisit]);
 
   const openIncognitoTab = useCallback(() => {
-    if (!isDesktop) {
+    if (!isDesktop()) {
       notify('Инкогнито доступно в desktop-версии');
       return;
     }
@@ -540,13 +731,13 @@ export default function App() {
   const goBack = useCallback(() => {
     const view = webviewRefs.current.get(activeTabId);
     if (view?.canGoBack()) view.goBack();
-    else if (!isDesktop) window.history.back();
+    else if (!isDesktop()) window.history.back();
   }, [activeTabId]);
 
   const goForward = useCallback(() => {
     const view = webviewRefs.current.get(activeTabId);
     if (view?.canGoForward()) view.goForward();
-    else if (!isDesktop) window.history.forward();
+    else if (!isDesktop()) window.history.forward();
   }, [activeTabId]);
 
   const reload = useCallback(() => {
@@ -652,8 +843,8 @@ export default function App() {
   }, []);
 
   const controlDownload = useCallback((id: string, action: 'pause' | 'resume' | 'cancel') => {
-    if (!isDesktop || !window.neogara?.controlDownload) {
-      notify('Управление загрузками доступно в desktop-версии');
+    if (!isDesktop() || !window.neogara?.controlDownload) {
+      notify('Пауза и отмена загрузок доступны в Electron; Tauri использует native download webview');
       return;
     }
     void window.neogara.controlDownload(id, action).then((handled) => {
@@ -681,7 +872,7 @@ export default function App() {
 
   const loadReader = useCallback(async () => {
     const view = webviewRefs.current.get(activeTabId);
-    if (!isDesktop || !activeTab?.url || !view || !window.neogara?.getReaderContent) {
+    if (!isDesktop() || !activeTab?.url || !view || !window.neogara?.getReaderContent) {
       notify('Режим чтения доступен в desktop-версии');
       return;
     }
@@ -726,6 +917,7 @@ export default function App() {
   const clearHistory = useCallback(() => {
     if (!window.confirm('Очистить всю историю? Это действие нельзя отменить.')) return;
     setHistory([]);
+    lastVisitRef.current.clear();
     removeStorage('neogara.history');
     notify('История очищена');
   }, [notify]);
@@ -735,6 +927,7 @@ export default function App() {
     setHistory([]);
     setBookmarks([]);
     setBookmarkFolders([]);
+    lastVisitRef.current.clear();
     removeStorage('neogara.history');
     removeStorage('neogara.bookmarks');
     removeStorage('neogara.bookmarkFolders');
@@ -743,7 +936,7 @@ export default function App() {
 
   const resetSettings = useCallback(() => {
     if (!window.confirm('Сбросить все настройки Neogara? Личные данные останутся без изменений.')) return;
-    setSettings({ ...DEFAULT_SETTINGS, adBlockExceptions: [], shortcuts: { ...DEFAULT_SHORTCUTS } });
+    setSettings(createDefaultSettings());
     notify('Настройки сброшены');
   }, [notify]);
 
@@ -833,8 +1026,8 @@ export default function App() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
-      if (target?.dataset.shortcutCapture === 'true') return;
-      const shortcuts = settings.shortcuts || DEFAULT_SHORTCUTS;
+      if (target?.dataset?.shortcutCapture === 'true') return;
+      const shortcuts = settings.shortcuts;
       for (const action of SHORTCUT_ACTIONS) {
         if (!matchesShortcut(event, action, shortcuts)) continue;
         event.preventDefault();
@@ -886,8 +1079,8 @@ export default function App() {
   return (
     <div className="browser-shell">
       <header className="chrome">
-        <div className="tabstrip">
-          <div className="tabs" role="tablist" aria-label="Вкладки">
+          <div className="tabstrip" data-tauri-drag-region="deep">
+            <div className="tabs" role="tablist" aria-label="Вкладки" data-tauri-drag-region={false}>
             {visibleTabs.map((tab) => {
               const group = tabGroups.find((item) => item.id === tab.groupId);
               return (
@@ -911,17 +1104,18 @@ export default function App() {
               );
             })}
           </div>
-          {tabGroups.length > 0 && <select className="tab-group-filter no-drag" value={groupFilter || 'all'} onChange={(event) => changeGroupFilter(event.target.value)} aria-label="Фильтр групп вкладок"><option value="all">Все группы</option>{tabGroups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}</select>}
-          <button className="new-tab-button no-drag" onClick={() => openNewTab()} title={`Новая вкладка (${shortcutLabel(settings.shortcuts.newTab)})`} aria-label="Новая вкладка"><Plus size={17} /></button>
-          <button className="new-tab-button no-drag" onClick={() => { setTabSearchOpen(true); setPanel(null); }} title={`Поиск по вкладкам (${shortcutLabel(settings.shortcuts.tabSearch)})`} aria-label="Поиск по вкладкам"><Search size={16} /></button>
+          {tabGroups.length > 0 && <select className="tab-group-filter no-drag" data-tauri-drag-region={false} value={groupFilter || 'all'} onChange={(event) => changeGroupFilter(event.target.value)} aria-label="Фильтр групп вкладок"><option value="all">Все группы</option>{tabGroups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}</select>}
+          <button className="new-tab-button no-drag" data-tauri-drag-region={false} onClick={() => openNewTab()} title={`Новая вкладка (${shortcutLabel(settings.shortcuts.newTab)})`} aria-label="Новая вкладка"><Plus size={17} /></button>
+          <button className="new-tab-button no-drag" data-tauri-drag-region={false} onClick={() => { setTabSearchOpen(true); setPanel(null); }} title={`Поиск по вкладкам (${shortcutLabel(settings.shortcuts.tabSearch)})`} aria-label="Поиск по вкладкам"><Search size={16} /></button>
           <button
             className={`new-tab-button incognito-button no-drag ${activeTab?.incognito ? 'active' : ''}`}
+            data-tauri-drag-region={false}
             onClick={openIncognitoTab}
-            disabled={!isDesktop}
-            title={isDesktop ? `Новая инкогнито-вкладка (${shortcutLabel(settings.shortcuts.incognito)})` : 'Инкогнито доступно в desktop-версии'}
+            disabled={!isDesktop()}
+            title={isDesktop() ? `Новая инкогнито-вкладка (${shortcutLabel(settings.shortcuts.incognito)})` : 'Инкогнито доступно в desktop-версии'}
             aria-label="Новая инкогнито-вкладка"
           ><EyeOff size={16} /></button>
-          <div className="window-controls no-drag">
+          <div className="window-controls no-drag" data-tauri-drag-region={false}>
             <button onClick={() => window.neogara?.minimize()} title="Свернуть" aria-label="Свернуть"><Minus size={15} /></button>
             <button onClick={() => window.neogara?.maximize()} title="Развернуть" aria-label="Развернуть"><Square size={12} /></button>
             <button className="window-close" onClick={() => window.neogara?.close()} title="Закрыть" aria-label="Закрыть"><X size={16} /></button>
@@ -930,8 +1124,8 @@ export default function App() {
 
         <div className="toolbar">
           <div className="toolbar-nav">
-            <IconButton label={`Назад (${shortcutLabel(settings.shortcuts.back)})`} onClick={goBack} disabled={!activeTab?.canGoBack && isDesktop}><ArrowLeft size={18} /></IconButton>
-            <IconButton label={`Вперёд (${shortcutLabel(settings.shortcuts.forward)})`} onClick={goForward} disabled={!activeTab?.canGoForward && isDesktop}><ArrowRight size={18} /></IconButton>
+            <IconButton label={`Назад (${shortcutLabel(settings.shortcuts.back)})`} onClick={goBack} disabled={!activeTab?.canGoBack && isDesktop()}><ArrowLeft size={18} /></IconButton>
+            <IconButton label={`Вперёд (${shortcutLabel(settings.shortcuts.forward)})`} onClick={goForward} disabled={!activeTab?.canGoForward && isDesktop()}><ArrowRight size={18} /></IconButton>
             <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
           </div>
           <form
@@ -978,21 +1172,40 @@ export default function App() {
       </header>
 
       <div className="browser-content">
-        {tabs.map((tab) => tab.url ? isDesktop ? (
-          <WebviewTab
-            key={tab.id}
-            tab={tab}
-            active={tab.id === activeTabId}
-            register={registerWebview}
-            onUpdate={updateTab}
-            onVisit={recordVisit}
-            onNewTab={openNewTab}
-            onNavigate={(url) => navigate(url, tab.id)}
-            openInNewTab={settings.openLinksInNewTab}
-          />
-        ) : (
-          <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId} onUpdate={updateTab} />
-        ) : null)}
+        {tabs.map((tab) => {
+          if (!tab.url) return null;
+          if (nativeKind === 'tauri') {
+            return (
+              <TauriWebviewTab
+                key={tab.id}
+                tab={tab}
+                active={tab.id === activeTabId && !nativeOverlay}
+                register={registerWebview}
+                onUpdate={updateTab}
+                onVisit={recordVisit}
+                onNewTab={openNewTab}
+                onNavigate={(url) => navigate(url, tab.id)}
+                openInNewTab={settings.openLinksInNewTab}
+              />
+            );
+          }
+          if (nativeKind === 'electron') {
+            return (
+              <WebviewTab
+                key={tab.id}
+                tab={tab}
+                active={tab.id === activeTabId}
+                register={registerWebview}
+                onUpdate={updateTab}
+                onVisit={recordVisit}
+                onNewTab={openNewTab}
+                onNavigate={(url) => navigate(url, tab.id)}
+                openInNewTab={settings.openLinksInNewTab}
+              />
+            );
+          }
+          return <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId} onUpdate={updateTab} onVisit={recordVisit} />;
+        })}
 
         {activeTab?.readingMode && activeTab.url && <ReaderView tab={activeTab} content={readerContent} loading={readerLoading} error={readerError} onClose={toggleReader} onRetry={() => void loadReader()} onOpenExternal={(url) => void openExternal(url)} />}
         {activeTab && !activeTab.url && <StartPage key={activeTab.id} onNavigate={(value) => navigate(value)} />}
@@ -1001,7 +1214,7 @@ export default function App() {
             <div className="error-card"><span className="error-icon"><XCircle size={28} /></span><span className="section-eyebrow">НЕ ПОЛУЧИЛОСЬ</span><h2>Страница не загрузилась</h2><p>{activeTab.error}</p><div className="error-actions"><button className="primary-button" onClick={reload}><RotateCw size={16} /> Попробовать снова</button><button className="secondary-button" onClick={() => activeTab.url && openExternal(activeTab.url)}><ExternalLink size={16} /> Открыть в системе</button></div></div>
           </div>
         )}
-        {!isDesktop && activeTab?.url && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
+        {!isDesktop() && activeTab?.url && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
       </div>
 
       {panel && panel !== 'settings' && (
@@ -1023,8 +1236,8 @@ export default function App() {
               onDeleteFolder={deleteBookmarkFolder}
               onMoveBookmark={moveBookmark}
             />}
-            {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} onControl={controlDownload} onRemove={removeDownload} desktop={isDesktop} />}
-            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} desktop={isDesktop} onChange={updateSitePermission} onRemove={removeSitePermissions} />}
+            {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} onControl={controlDownload} onRemove={removeDownload} desktop={isDesktop() && Boolean(window.neogara?.controlDownload)} />}
+            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} desktop={isDesktop()} nativeKind={nativeKind} onChange={updateSitePermission} onRemove={removeSitePermissions} />}
           </aside>
         </div>
       )}
@@ -1043,7 +1256,9 @@ export default function App() {
               onOpenIncognito={openIncognitoTab}
               onOpenPermissions={openPermissions}
               currentUrl={activeTab?.url || null}
-              desktop={isDesktop}
+              desktop={isDesktop()}
+              nativeKind={nativeKind}
+              adBlockerSupported={nativeKind === 'electron'}
             />
           </div>
         </div>

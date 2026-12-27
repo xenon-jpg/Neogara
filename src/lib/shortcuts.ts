@@ -71,17 +71,32 @@ function normalizeKey(key: string): string {
   return value;
 }
 
+const MODIFIERS = ['ctrl', 'control', 'cmd', 'command', 'meta', 'alt', 'shift'];
+
 /** Normalizes stored and captured shortcuts to one comparable representation. */
 export function normalizeShortcut(value: string): string {
   const parts = value.trim().toLowerCase().split('+').map((part) => part.trim()).filter(Boolean);
-  const modifiers = new Set(parts.filter((part) => ['ctrl', 'control', 'cmd', 'command', 'meta', 'alt', 'shift'].includes(part)));
+  const modifiers = new Set(parts.filter((part) => MODIFIERS.includes(part)));
+  const keys = parts.filter((part) => !MODIFIERS.includes(part));
+  // A modifier by itself, or several non-modifier keys, is not a usable
+  // keyboard shortcut. Returning an empty value prevents dead bindings.
+  if (keys.length !== 1) return '';
   const result: string[] = [];
   if (modifiers.has('ctrl') || modifiers.has('control') || modifiers.has('cmd') || modifiers.has('command') || modifiers.has('meta')) result.push('ctrl');
   if (modifiers.has('alt')) result.push('alt');
   if (modifiers.has('shift')) result.push('shift');
-  const key = parts.find((part) => !['ctrl', 'control', 'cmd', 'command', 'meta', 'alt', 'shift'].includes(part));
-  if (key) result.push(normalizeKey(key));
+  result.push(normalizeKey(keys[0]));
   return result.join('+');
+}
+
+export function isCapturableShortcut(value: string): boolean {
+  const normalized = normalizeShortcut(value);
+  if (!normalized) return false;
+  const parts = normalized.split('+');
+  const key = parts[parts.length - 1];
+  const hasModifier = parts.slice(0, -1).some((part) => ['ctrl', 'alt', 'shift'].includes(part));
+  // Plain letter shortcuts make typing in page inputs unpredictable.
+  return hasModifier || /^f(?:[1-9]|1[0-2])$/.test(key);
 }
 
 export function shortcutFromEvent(event: ShortcutEvent): string | null {
@@ -100,12 +115,26 @@ export function shortcutFromEvent(event: ShortcutEvent): string | null {
 }
 
 export function matchesShortcut(event: ShortcutEvent, action: ShortcutAction, shortcuts: ShortcutMap): boolean {
-  const expected = normalizeShortcut(shortcuts[action] || DEFAULT_SHORTCUTS[action]);
-  return Boolean(expected) && shortcutFromEvent(event) === expected;
+  const configured = shortcuts[action] ?? DEFAULT_SHORTCUTS[action];
+  const expected = normalizeShortcut(configured);
+  return isCapturableShortcut(expected) && shortcutFromEvent(event) === expected;
+}
+
+export function findShortcutConflict(
+  shortcuts: ShortcutMap,
+  action: ShortcutAction,
+  value: string,
+): ShortcutAction | null {
+  const normalized = normalizeShortcut(value);
+  if (!isCapturableShortcut(normalized)) return null;
+  return SHORTCUT_ACTIONS.find((candidate) => candidate !== action
+    && normalizeShortcut(shortcuts[candidate] || '') === normalized) || null;
 }
 
 export function shortcutLabel(value: string): string {
-  return normalizeShortcut(value).split('+').map((part) => {
+  const normalized = normalizeShortcut(value);
+  if (!normalized) return 'Не назначена';
+  return normalized.split('+').map((part) => {
     if (part === 'ctrl') return 'Ctrl / ⌘';
     if (part === 'alt') return 'Alt';
     if (part === 'shift') return 'Shift';
@@ -119,10 +148,23 @@ export function shortcutLabel(value: string): string {
 export function normalizeShortcutMap(value: unknown): ShortcutMap {
   const stored = value && typeof value === 'object' ? value as Partial<Record<ShortcutAction, unknown>> : {};
   const result = { ...DEFAULT_SHORTCUTS };
+  const used = new Set<string>();
   for (const action of SHORTCUT_ACTIONS) {
-    if (typeof stored[action] !== 'string') continue;
-    const normalized = normalizeShortcut(stored[action]);
-    if (normalized) result[action] = normalized;
+    const storedValue = stored[action];
+    // An explicitly empty binding means that the action is intentionally
+    // disabled. It must not be silently restored to the default shortcut.
+    if (storedValue === '') {
+      result[action] = '';
+      continue;
+    }
+    const normalized = typeof storedValue === 'string' ? normalizeShortcut(storedValue) : '';
+    let candidate = isCapturableShortcut(normalized) ? normalized : DEFAULT_SHORTCUTS[action];
+    if (used.has(candidate)) {
+      const fallback = DEFAULT_SHORTCUTS[action];
+      candidate = !used.has(fallback) ? fallback : '';
+    }
+    result[action] = candidate;
+    if (candidate) used.add(candidate);
   }
   return result;
 }

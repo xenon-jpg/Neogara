@@ -105,8 +105,34 @@ export interface NeogaraDownloadEvent extends DownloadEntry {
   incognito?: boolean;
 }
 
+export type NeogaraViewId = number | string;
+
+export interface NativeWebviewBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface NativeWebviewRequest extends NativeWebviewBounds {
+  label: string;
+  url: string;
+  incognito: boolean;
+  active: boolean;
+}
+
+export interface NeogaraTabEvent {
+  webContentsId: NeogaraViewId;
+  type: 'started' | 'loaded' | 'navigated' | 'title' | 'error';
+  url?: string;
+  title?: string;
+  error?: string;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+}
+
 export interface NeogaraOpenWindowEvent {
-  webContentsId: number;
+  webContentsId: NeogaraViewId;
   url: string;
 }
 

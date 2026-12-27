@@ -102,8 +102,9 @@ function downloadSnapshot(item, id, type, error, incognito = false) {
 }
 
 function registerDownloadHandler(targetSession, incognito = false) {
-  targetSession.on('will-download', (event, item) => {
-    event.preventDefault();
+  targetSession.on('will-download', (_event, item) => {
+    // Electron 45 cancels the item when will-download calls preventDefault().
+    // Setting the destination synchronously is enough to suppress the dialog.
     const id = randomUUID();
     const suggested = item.getFilename() || 'neogara-download';
     const destination = path.join(app.getPath('downloads'), suggested);

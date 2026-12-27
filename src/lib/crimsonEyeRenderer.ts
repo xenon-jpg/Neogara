@@ -210,6 +210,27 @@ export class CrimsonEyeRenderer {
   private readonly fg: Uint8Array;
   private readonly bg: Uint8Array;
   private readonly irisSample = new Float32Array(3);
+  private readonly columnBackgroundX = new Float64Array(GRID_W);
+  private readonly columnX = new Float64Array(GRID_W);
+  private readonly columnU = new Float64Array(GRID_W);
+  private readonly columnSin = new Float64Array(GRID_W);
+  private readonly columnYClosed = new Float64Array(GRID_W);
+  private readonly columnYUpperRest = new Float64Array(GRID_W);
+  private readonly columnYLowerRest = new Float64Array(GRID_W);
+  private readonly columnYUpper = new Float64Array(GRID_W);
+  private readonly columnYLower = new Float64Array(GRID_W);
+  private readonly columnLashLength = new Float64Array(GRID_W);
+  private readonly columnDxOut = new Float64Array(GRID_W);
+  private readonly columnSideMask = new Float64Array(GRID_W);
+  private readonly columnBlX = new Float64Array(GRID_W);
+  private readonly columnRightX = new Float64Array(GRID_W);
+  private readonly columnTopLeftX = new Float64Array(GRID_W);
+  private readonly columnInXSpan = new Uint8Array(GRID_W);
+  private readonly rowBackgroundY = new Float64Array(GRID_H);
+  private readonly rowY = new Float64Array(GRID_H);
+  private readonly rowBlY = new Float64Array(GRID_H);
+  private readonly rowRightY = new Float64Array(GRID_H);
+  private readonly rowTopLeftY = new Float64Array(GRID_H);
 
   constructor(numChars: number, aspect: number) {
     this.numChars = numChars;
@@ -269,39 +290,99 @@ export class CrimsonEyeRenderer {
     const sinPitch = Math.sin(pitch);
     const cosYaw = Math.cos(yaw);
     const sinYaw = Math.sin(yaw);
+    const openK = clamp(lidOpen / 0.86, 0, 1.05);
+    const closeAmount = clamp(1 - openK, 0, 1);
+    const sphereRadiusSq = sphereRadius * sphereRadius;
+    const eyeWidth = xRight - xLeft;
+    const eyeHeight = yRight - yLeft;
+    const pupilRadius = clamp(0.46 * pupilScale, 0.24, 0.62);
+    const pupilWarpScale = 1 / Math.max(0.48, pupilScale);
+
+    // The eye's horizontal shape and the side-effect X factors are column-only.
+    // Cache them per frame instead of repeating transcendental math for every row.
+    for (let col = 0; col < GRID_W; col += 1) {
+      const backgroundX = this.sx[col] + offsetX;
+      const x = (backgroundX - eyeCenterX) / eyeScale;
+      const uRaw = (x - xLeft) / eyeWidth;
+      const inXSpan = uRaw >= 0 && uRaw <= 1;
+      const u = clamp(uRaw, 0, 1);
+      const yAxis = yLeft + eyeHeight * u;
+      const sSin = Math.max(0, Math.sin(u * Math.PI));
+      const upperShape = Math.pow(sSin, 0.88) * (1 + 0.26 * (0.40 - u));
+      const lowerShape = Math.pow(sSin, 1.02) * (1 + 0.24 * (u - 0.44));
+      const yClosed = yAxis + 0.08 * lowerShape;
+      const yUpperRest = yClosed - 0.65 * upperShape;
+      const yLowerRest = yClosed + 0.61 * lowerShape;
+      const dxOut = x < xLeft ? (xLeft - x) * 0.7 : x > xRight ? (x - xRight) * 0.7 : 0;
+      const sideMask = sideEffects
+        ? clamp((Math.abs(backgroundX) / this.aspect - 0.38) / 0.42, 0, 1)
+        : 1;
+
+      this.columnBackgroundX[col] = backgroundX;
+      this.columnX[col] = x;
+      this.columnU[col] = u;
+      this.columnSin[col] = sSin;
+      this.columnYClosed[col] = yClosed;
+      this.columnYUpperRest[col] = yUpperRest;
+      this.columnYLowerRest[col] = yLowerRest;
+      this.columnYUpper[col] = yClosed - 0.65 * upperShape * openK;
+      this.columnYLower[col] = yClosed + 0.61 * lowerShape * (0.06 + 0.94 * openK);
+      this.columnLashLength[col] = (0.045 + 0.055 * Math.pow(u, 0.7)) * Math.pow(sSin, 0.6);
+      this.columnDxOut[col] = dxOut;
+      this.columnSideMask[col] = sideMask;
+      this.columnInXSpan[col] = inXSpan ? 1 : 0;
+
+      if (sideEffects) {
+        this.columnBlX[col] = Math.exp(-Math.pow((backgroundX + this.aspect * 0.88) / 0.42, 2));
+        this.columnRightX[col] = Math.exp(-Math.pow((backgroundX - this.aspect * 0.90) / 0.38, 2));
+        this.columnTopLeftX[col] = Math.exp(-Math.pow((backgroundX + this.aspect * 0.82) / 0.36, 2));
+      } else {
+        this.columnBlX[col] = Math.exp(-Math.pow((backgroundX + 0.78) / 0.78, 2));
+        this.columnTopLeftX[col] = Math.exp(-Math.pow((backgroundX + 1.38) / 0.34, 2));
+      }
+    }
+
+    // The Y factors are row-only as well, so the hot loop becomes multiplications.
+    for (let row = 0; row < GRID_H; row += 1) {
+      const backgroundY = this.sy[row * GRID_W] + offsetY;
+      this.rowBackgroundY[row] = backgroundY;
+      this.rowY[row] = (backgroundY - eyeCenterY) / eyeScale;
+      if (sideEffects) {
+        this.rowBlY[row] = Math.exp(-Math.pow((backgroundY - 0.10) / 0.62, 2));
+        this.rowRightY[row] = Math.exp(-Math.pow((backgroundY - 0.22) / 0.62, 2));
+        this.rowTopLeftY[row] = Math.exp(-Math.pow((backgroundY + 0.62) / 0.38, 2));
+      } else {
+        this.rowBlY[row] = Math.exp(-Math.pow((backgroundY - 0.69) / 0.34, 2));
+        this.rowRightY[row] = Math.exp(-Math.pow((backgroundY - 0.02) / 0.40, 2));
+        this.rowTopLeftY[row] = Math.exp(-Math.pow((backgroundY + 0.72) / 0.34, 2));
+      }
+    }
 
     for (let row = 0; row < GRID_H; row += 1) {
       for (let col = 0; col < GRID_W; col += 1) {
         const index = row * GRID_W + col;
-        const backgroundX = this.sx[index] + offsetX;
-        const backgroundY = this.sy[index] + offsetY;
-        const x = (backgroundX - eyeCenterX) / eyeScale;
-        const y = (backgroundY - eyeCenterY) / eyeScale;
-        const uRaw = (x - xLeft) / (xRight - xLeft);
-        const inXSpan = uRaw >= 0 && uRaw <= 1;
-        const u = clamp(uRaw, 0, 1);
-        const yAxis = yLeft + (yRight - yLeft) * u;
-        const sSin = Math.max(0, Math.sin(u * Math.PI));
-        const upperShape = Math.pow(sSin, 0.88) * (1 + 0.26 * (0.40 - u));
-        const lowerShape = Math.pow(sSin, 1.02) * (1 + 0.24 * (u - 0.44));
-        const openK = clamp(lidOpen / 0.86, 0, 1.05);
-        const yClosed = yAxis + 0.08 * lowerShape;
-        const yUpperRest = yClosed - 0.65 * upperShape;
-        const yLowerRest = yClosed + 0.61 * lowerShape;
-        const yUpper = yClosed - 0.65 * upperShape * openK;
-        const yLower = yClosed + 0.61 * lowerShape * (0.06 + 0.94 * openK);
+        const backgroundX = this.columnBackgroundX[col];
+        const backgroundY = this.rowBackgroundY[row];
+        const x = this.columnX[col];
+        const y = this.rowY[row];
+        const inXSpan = this.columnInXSpan[col] === 1;
+        const u = this.columnU[col];
+        const sSin = this.columnSin[col];
+        const yClosed = this.columnYClosed[col];
+        const yUpperRest = this.columnYUpperRest[col];
+        const yLowerRest = this.columnYLowerRest[col];
+        const yUpper = this.columnYUpper[col];
+        const yLower = this.columnYLower[col];
         const aperture = inXSpan && openK > 0.025 && y >= yUpper && y <= yLower;
         const dyOut = y < yUpperRest ? yUpperRest - y : y > yLowerRest ? y - yLowerRest : 0;
-        const dxOut = x < xLeft ? (xLeft - x) * 0.7 : x > xRight ? (x - xRight) * 0.7 : 0;
+        const dxOut = this.columnDxOut[col];
         const distFromEye = Math.hypot(dxOut, dyOut);
         const woodcut = this.bgWoodcut[index];
         const clump = this.bgClump[index];
         const hash = this.bgHash[index];
         const scanGap = this.rowScanGap[index];
         const shimmer = 0.5 + 0.5 * Math.sin(hash * 22 + t * 1.6 + backgroundX * 2.3 - backgroundY * 1.7);
-        const sideMask = sideEffects
-          ? clamp((Math.abs(backgroundX) / this.aspect - 0.38) / 0.42, 0, 1)
-          : 1;
+        const sideMask = this.columnSideMask[col];
         const orbitalAo = 0.22 + 0.78 * Math.pow(clamp(distFromEye / 0.26, 0, 1), 0.85);
         const cloudMix = 0.52 * clump + 0.34 * woodcut + 0.14 * hash + 0.04 * (shimmer - 0.5);
         const crimsonFog = clamp((cloudMix - 0.19) * 1.55, 0, 1) * orbitalAo * sideMask;
@@ -337,7 +418,7 @@ export class CrimsonEyeRenderer {
         }
 
         const dyLash = yUpper - y;
-        const lashLength = (0.045 + 0.055 * Math.pow(u, 0.7)) * Math.pow(sSin, 0.6);
+        const lashLength = this.columnLashLength[col];
         if (inXSpan && openK > 0.15 && dyLash > 0 && dyLash < lashLength) {
           const lashT = clamp(dyLash / Math.max(lashLength, 1e-3), 0, 1);
           const lashWave = 0.5 + 0.5 * Math.sin((u + (u - 0.35) * 0.12 * lashT) * 76 * Math.PI);
@@ -351,24 +432,22 @@ export class CrimsonEyeRenderer {
 
         const haloKeep = clamp((distFromEye - 0.07) / 0.16, 0, 1) * sideMask;
         const blZone = sideEffects
-          ? Math.exp(-Math.pow((backgroundX + this.aspect * 0.88) / 0.42, 2))
-            * Math.exp(-Math.pow((backgroundY - 0.10) / 0.62, 2)) * sideMask
-          : Math.exp(-Math.pow((backgroundX + 0.78) / 0.78, 2))
-            * Math.exp(-Math.pow((backgroundY - 0.69) / 0.34, 2))
+          ? this.columnBlX[col] * this.rowBlY[row] * sideMask
+          : this.columnBlX[col] * this.rowBlY[row]
             * clamp((distFromEye - 0.11) / 0.08, 0, 1);
-        const diagonalWing = (backgroundX - 1.10) * 0.68 - (backgroundY + 0.04) * 0.73;
-        const rightZone = sideEffects
-          ? Math.exp(-Math.pow((backgroundX - this.aspect * 0.90) / 0.38, 2))
-            * Math.exp(-Math.pow((backgroundY - 0.22) / 0.62, 2)) * sideMask
-          : Math.exp(-Math.pow(diagonalWing / 0.20, 2))
-            * Math.exp(-Math.pow((backgroundY - 0.02) / 0.40, 2))
+        let rightZone: number;
+        if (sideEffects) {
+          rightZone = this.columnRightX[col] * this.rowRightY[row] * sideMask;
+        } else {
+          const diagonalWing = (backgroundX - 1.10) * 0.68 - (backgroundY + 0.04) * 0.73;
+          rightZone = Math.exp(-Math.pow(diagonalWing / 0.20, 2))
+            * this.rowRightY[row]
             * clamp((distFromEye - 0.05) / 0.06, 0, 1)
             * (backgroundX > 0.68 ? 1 : 0);
+        }
         const topLeftZone = sideEffects
-          ? Math.exp(-Math.pow((backgroundX + this.aspect * 0.82) / 0.36, 2))
-            * Math.exp(-Math.pow((backgroundY + 0.62) / 0.38, 2)) * sideMask
-          : Math.exp(-Math.pow((backgroundX + 1.38) / 0.34, 2))
-            * Math.exp(-Math.pow((backgroundY + 0.72) / 0.34, 2));
+          ? this.columnTopLeftX[col] * this.rowTopLeftY[row] * sideMask
+          : this.columnTopLeftX[col] * this.rowTopLeftY[row];
         const xeroxEnvironment = clamp(blZone * 1.18 + rightZone * 1.28 + topLeftZone * 1.18, 0, 1.3);
         const woodcutBars = (0.60 * woodcut + 0.28 * clump + 0.12 * scanGap) * xeroxEnvironment;
         const whiteXerox = woodcutBars > 0.46 && hash > 0.20;
@@ -389,7 +468,6 @@ export class CrimsonEyeRenderer {
           glyphValue = clamp(0.32 + 0.28 * hash, 0, 0.62);
         }
 
-        const closeAmount = clamp(1 - openK, 0, 1);
         if (closeAmount > 0.02) {
           const lidSweep = inXSpan && y >= yUpperRest && y < yUpper - 0.018;
           if (lidSweep) {
@@ -422,9 +500,9 @@ export class CrimsonEyeRenderer {
         }
 
         const r2 = x * x + y * y;
-        const onSphere = aperture && r2 < sphereRadius * sphereRadius;
+        const onSphere = aperture && r2 < sphereRadiusSq;
         if (onSphere) {
-          const z = Math.sqrt(Math.max(0, sphereRadius * sphereRadius - r2));
+          const z = Math.sqrt(Math.max(0, sphereRadiusSq - r2));
           const nx = x / sphereRadius;
           const ny = y / sphereRadius;
           const nz = z / sphereRadius;
@@ -456,10 +534,9 @@ export class CrimsonEyeRenderer {
           let eyeGb = scleraLum * (238 * (1 - redBlotch) + 18 * redBlotch);
           let eyeGl = clamp(scleraLum * (0.90 - 0.22 * redBlotch), 0, 0.95);
           let eyeBg = redBlotch * scleraLum * 22;
-          const pupilRadius = clamp(0.46 * pupilScale, 0.24, 0.62);
           const warpZone = clamp(1 - Math.abs(rad - 0.48) / 0.48, 0, 1);
           const radWarped = rad < 0.96
-            ? rad * (1 + warpZone * (1 / Math.max(0.48, pupilScale) - 1) * 0.52)
+            ? rad * (1 + warpZone * (pupilWarpScale - 1) * 0.52)
             : rad;
           sampleIris(
             this.irisTexture,

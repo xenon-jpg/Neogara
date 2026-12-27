@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { SEARCH_ENGINES, formatBytes, formatTime, hostname } from '../lib/browser';
 import { siteHostname } from '../lib/permissions';
-import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_LABELS, shortcutFromEvent, shortcutLabel } from '../lib/shortcuts';
+import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_LABELS, findShortcutConflict, shortcutFromEvent, shortcutLabel } from '../lib/shortcuts';
 import type {
   Bookmark as BookmarkType,
   BookmarkFolder,
@@ -35,6 +35,7 @@ import type {
   HistoryEntry,
   Settings,
   ShortcutAction,
+  ShortcutMap,
 } from '../types';
 
 interface PanelHeaderProps {
@@ -227,14 +228,59 @@ function SettingsToggle({ title, description, checked, onChange, disabled = fals
   );
 }
 
-function ShortcutEditor({ action, value, onChange }: { action: ShortcutAction; value: string; onChange: (value: string) => void }) {
+function ShortcutEditor({ action, value, shortcuts, onChange }: {
+  action: ShortcutAction;
+  value: string;
+  shortcuts: ShortcutMap;
+  onChange: (value: string) => void;
+}) {
+  const [error, setError] = useState('');
+  const errorId = `shortcut-error-${action}`;
+  useEffect(() => setError(''), [value]);
+  const assign = (next: string) => {
+    const conflict = findShortcutConflict(shortcuts, action, next);
+    if (conflict) {
+      setError(`Комбинация уже используется: ${SHORTCUT_LABELS[conflict]}.`);
+      return;
+    }
+    setError('');
+    onChange(next);
+  };
   return (
     <div className="shortcut-row">
       <span>{SHORTCUT_LABELS[action]}</span>
       <div className="shortcut-editor">
-        <input className="shortcut-input" data-shortcut-capture="true" readOnly value={shortcutLabel(value)} onClick={(event) => event.currentTarget.select()} onKeyDown={(event) => { event.preventDefault(); event.stopPropagation(); const next = shortcutFromEvent(event); if (next) onChange(next); }} aria-label={`Горячая клавиша: ${SHORTCUT_LABELS[action]}`} title="Нажми новую комбинацию клавиш" />
-        <button type="button" className="icon-button subtle" onClick={() => onChange(DEFAULT_SHORTCUTS[action])} title="Сбросить комбинацию" aria-label={`Сбросить ${SHORTCUT_LABELS[action]}`}><RotateCcw size={12} /></button>
+        <input
+          className="shortcut-input"
+          data-shortcut-capture="true"
+          readOnly
+          value={shortcutLabel(value)}
+          onClick={(event) => event.currentTarget.select()}
+          onKeyDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.key === 'Escape') {
+              setError('');
+              event.currentTarget.blur();
+              return;
+            }
+            const next = shortcutFromEvent(event);
+            if (next) {
+              assign(next);
+              return;
+            }
+            if (!['Control', 'Ctrl', 'Meta', 'Cmd', 'Command', 'Alt', 'Shift'].includes(event.key)) {
+              setError('Нужна Ctrl / ⌘, Alt, Shift или функциональная клавиша F1–F12.');
+            }
+          }}
+          aria-label={`Горячая клавиша: ${SHORTCUT_LABELS[action]}`}
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? errorId : undefined}
+          title="Нажми новую комбинацию клавиш; Escape отменяет ввод"
+        />
+        <button type="button" className="icon-button subtle" onClick={() => assign(DEFAULT_SHORTCUTS[action])} title="Сбросить комбинацию" aria-label={`Сбросить ${SHORTCUT_LABELS[action]}`}><RotateCcw size={12} /></button>
       </div>
+      {error && <span className="shortcut-error" id={errorId} role="alert">{error}</span>}
     </div>
   );
 }
@@ -260,6 +306,9 @@ interface SettingsPanelProps {
   onOpenPermissions: () => void;
   currentUrl?: string | null;
   desktop: boolean;
+  nativeKind?: 'electron' | 'tauri' | null;
+  /** Tauri does not expose Electron's external-request Ghostery hook. */
+  adBlockerSupported?: boolean;
   defaultTab?: SettingsTab;
 }
 
@@ -274,12 +323,16 @@ export function SettingsPanel({
   onOpenPermissions,
   currentUrl,
   desktop,
+  nativeKind,
+  adBlockerSupported,
   defaultTab = 'general',
 }: SettingsPanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(defaultTab);
   const active = SETTINGS_TABS.find((tab) => tab.id === activeTab) || SETTINGS_TABS[0];
-  const shortcuts = settings.shortcuts || DEFAULT_SHORTCUTS;
+  const shortcuts = { ...DEFAULT_SHORTCUTS, ...settings.shortcuts };
   const exceptions = settings.adBlockExceptions || [];
+  const shell = nativeKind ?? (desktop ? 'electron' : null);
+  const networkBlockingSupported = adBlockerSupported ?? shell === 'electron';
   const currentSite = siteHostname(currentUrl);
   const toggleException = () => {
     if (!currentSite) return;
@@ -299,27 +352,27 @@ export function SettingsPanel({
         {activeTab === 'general' && <>
           <SettingsGroup title="Оформление" description="Выбери тему или используй системные настройки">
             <div className="theme-options theme-options-three">
-              <button type="button" className={settings.theme === 'dark' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'dark' })}><Moon size={17} /><span>Тёмная</span>{settings.theme === 'dark' && <Check size={14} />}</button>
-              <button type="button" className={settings.theme === 'light' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'light' })}><Sun size={17} /><span>Светлая</span>{settings.theme === 'light' && <Check size={14} />}</button>
-              <button type="button" className={settings.theme === 'system' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'system' })}><Monitor size={17} /><span>Системная</span>{settings.theme === 'system' && <Check size={14} />}</button>
+              <button type="button" aria-pressed={settings.theme === 'dark'} className={settings.theme === 'dark' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'dark' })}><Moon size={17} /><span>Тёмная</span>{settings.theme === 'dark' && <Check size={14} />}</button>
+              <button type="button" aria-pressed={settings.theme === 'light'} className={settings.theme === 'light' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'light' })}><Sun size={17} /><span>Светлая</span>{settings.theme === 'light' && <Check size={14} />}</button>
+              <button type="button" aria-pressed={settings.theme === 'system'} className={settings.theme === 'system' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'system' })}><Monitor size={17} /><span>Системная</span>{settings.theme === 'system' && <Check size={14} />}</button>
             </div>
           </SettingsGroup>
           <SettingsGroup title="Поисковая система" description="Используется при вводе запроса в адресной строке">
-            <div className="select-wrap"><select id="search-engine" value={settings.searchEngine} onChange={(event) => onChange({ ...settings, searchEngine: event.target.value as Settings['searchEngine'] })}>{Object.entries(SEARCH_ENGINES).map(([value, engine]) => <option value={value} key={value}>{engine.label}</option>)}</select></div>
+            <div className="select-wrap"><select id="search-engine" aria-label="Поисковая система" value={settings.searchEngine} onChange={(event) => onChange({ ...settings, searchEngine: event.target.value as Settings['searchEngine'] })}>{Object.entries(SEARCH_ENGINES).map(([value, engine]) => <option value={value} key={value}>{engine.label}</option>)}</select></div>
           </SettingsGroup>
         </>}
 
         {activeTab === 'privacy' && <>
           <SettingsGroup title="Защита" description="Блокировка рекламы и контроль сохранения посещений">
             <div className="settings-toggles">
-              <SettingsToggle title="Блокировщик рекламы" description={desktop ? 'Списки Brave, EasyList и uBlock Origin в desktop-версии' : 'Доступно в desktop-версии; веб-превью ограничено iframe'} checked={settings.adBlocker} disabled={!desktop} onChange={(adBlocker) => onChange({ ...settings, adBlocker })} />
-              <SettingsToggle title="Сохранять историю" description="Записывать посещённые сайты на этом устройстве" checked={settings.saveHistory} onChange={(saveHistory) => onChange({ ...settings, saveHistory })} />
+              <SettingsToggle title="Блокировщик рекламы" description={networkBlockingSupported ? 'Списки Brave, EasyList и uBlock Origin в desktop-версии' : desktop ? 'Полная блокировка запросов доступна в Electron; Tauri webview не перехватывает external requests' : 'Доступно в desktop-версии; веб-превью ограничено iframe'} checked={networkBlockingSupported && settings.adBlocker} disabled={!desktop || !networkBlockingSupported} onChange={(adBlocker) => onChange({ ...settings, adBlocker })} />
+              <SettingsToggle title="Сохранять историю" description={desktop ? 'Записывать посещённые сайты на этом устройстве' : 'В веб-превью сохраняются явно открытые адреса; внутреннюю навигацию iframe отследить нельзя'} checked={settings.saveHistory} onChange={(saveHistory) => onChange({ ...settings, saveHistory })} />
             </div>
           </SettingsGroup>
           <SettingsGroup title="Исключения блокировщика" description="Разрешить содержимое текущего сайта">
-            {currentSite ? <button type="button" className="secondary-button" disabled={!desktop} onClick={toggleException}>{exceptions.includes(currentSite) ? 'Убрать исключение' : `Разрешить ${currentSite}`}</button> : <p className="settings-note">Открой сайт, чтобы добавить исключение.</p>}
-            {exceptions.length > 0 && <div className="exception-list">{exceptions.map((site) => <span key={site}>{site}<button type="button" className="icon-button subtle" onClick={() => onChange({ ...settings, adBlockExceptions: exceptions.filter((item) => item !== site) })} aria-label={`Убрать исключение ${site}`}><X size={12} /></button></span>)}</div>}
-            {!desktop && <p className="settings-note">Исключения применяются в desktop-версии.</p>}
+            {currentSite ? <button type="button" className="secondary-button" disabled={!desktop || !networkBlockingSupported} onClick={toggleException}>{exceptions.includes(currentSite) ? 'Убрать исключение' : `Разрешить ${currentSite}`}</button> : <p className="settings-note">Открой сайт, чтобы добавить исключение.</p>}
+            {exceptions.length > 0 && <div className="exception-list">{exceptions.map((site) => <span key={site}>{site}<button type="button" className="icon-button subtle" disabled={!desktop || !networkBlockingSupported} onClick={() => onChange({ ...settings, adBlockExceptions: exceptions.filter((item) => item !== site) })} aria-label={`Убрать исключение ${site}`}><X size={12} /></button></span>)}</div>}
+            {(!desktop || !networkBlockingSupported) && <p className="settings-note">{networkBlockingSupported ? 'Исключения применяются в desktop-версии.' : 'Исключения Ghostery доступны только в Electron.'}</p>}
           </SettingsGroup>
           <SettingsGroup title="Локальные данные" description="История и разрешения хранятся только на этом устройстве">
             <div className="settings-actions"><button type="button" className="secondary-button" onClick={onOpenPermissions}><ShieldCheck size={15} /> Разрешения сайтов</button><button type="button" className="secondary-button" onClick={onClearHistory}><Trash2 size={15} /> Очистить историю</button></div>
@@ -329,12 +382,12 @@ export function SettingsPanel({
         {activeTab === 'tabs' && <SettingsGroup title="Вкладки и ссылки" description="Настройте поведение браузера при работе с вкладками">
           <div className="settings-toggles">
             <SettingsToggle title="Восстанавливать вкладки" description="Открывать сохранённые вкладки после перезапуска" checked={settings.restoreTabs} onChange={(restoreTabs) => onChange({ ...settings, restoreTabs })} />
-            <SettingsToggle title="Ссылки в новой вкладке" description="Открывать ссылки из страниц отдельной вкладкой" checked={settings.openLinksInNewTab} onChange={(openLinksInNewTab) => onChange({ ...settings, openLinksInNewTab })} />
+            <SettingsToggle title="Ссылки в новой вкладке" description={desktop ? 'Открывать ссылки из страниц отдельной вкладкой' : 'Доступно в desktop-версии; iframe не позволяет перехватывать window.open кросс-доменных страниц'} checked={desktop && settings.openLinksInNewTab} disabled={!desktop} onChange={(openLinksInNewTab) => onChange({ ...settings, openLinksInNewTab })} />
             <SettingsToggle title="Панель закладок" description="Показывать сохранённые сайты под адресной строкой" checked={settings.showBookmarksBar} onChange={(showBookmarksBar) => onChange({ ...settings, showBookmarksBar })} />
           </div>
           <p className="settings-note">Правый клик по вкладке открывает закрепление и группы. Поиск по вкладкам: {shortcutLabel(shortcuts.tabSearch)}.</p>
           <div className="settings-actions settings-incognito-action"><button type="button" className="secondary-button" disabled={!desktop} onClick={onOpenIncognito}><EyeOff size={15} /> Открыть инкогнито-вкладку</button></div>
-          <p className="settings-note">{desktop ? 'Приватные вкладки не сохраняют историю, вкладки и данные cookie-сессии.' : 'Инкогнито доступно в desktop-версии; веб-превью не изолирует cookies.'}</p>
+          <p className="settings-note">{shell === 'tauri' ? 'Приватные вкладки не сохраняют историю и список вкладок; webview использует временный профиль, а полное очищение данных зависит от платформы.' : desktop ? 'Приватные вкладки не сохраняют историю, вкладки и данные cookie-сессии.' : 'Инкогнито доступно в desktop-версии; веб-превью не изолирует cookies.'}</p>
         </SettingsGroup>}
 
         {activeTab === 'data' && <>
@@ -349,7 +402,7 @@ export function SettingsPanel({
 
         {activeTab === 'about' && <>
           <SettingsGroup title="Горячие клавиши" description="Нажми на комбинацию, чтобы изменить её">
-            <div className="shortcut-list">{SHORTCUT_ACTIONS.map((action) => <ShortcutEditor key={action} action={action} value={shortcuts[action]} onChange={(value) => onChange({ ...settings, shortcuts: { ...shortcuts, [action]: value } })} />)}</div>
+            <div className="shortcut-list">{SHORTCUT_ACTIONS.map((action) => <ShortcutEditor key={action} action={action} value={shortcuts[action]} shortcuts={shortcuts} onChange={(value) => onChange({ ...settings, shortcuts: { ...shortcuts, [action]: value } })} />)}</div>
             <div className="settings-actions shortcut-reset"><button type="button" className="secondary-button" onClick={() => onChange({ ...settings, shortcuts: { ...DEFAULT_SHORTCUTS } })}><RotateCcw size={14} /> Сбросить все горячие клавиши</button></div>
           </SettingsGroup>
           <div className="settings-about"><span className="about-logo">N</span><div><strong>Neogara</strong><span>Версия 0.1 · быстрый браузер с локальными данными</span></div></div>

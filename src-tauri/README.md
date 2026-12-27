@@ -1,0 +1,36 @@
+# Neogara Tauri + Rust shell
+
+This directory contains the Tauri v2 native shell. The React/TypeScript interface is shared with the web and Electron versions; it is not a Rust-only UI rewrite.
+
+## Run and validate
+
+Install Rust/Cargo and the platform Tauri prerequisites, then run from the repository root:
+
+```bash
+npm run tauri:dev
+npm run tauri:build
+cargo check --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+On Debian/Ubuntu the native build also needs the WebKitGTK 4.1, GTK, SSL and SVG development packages. Child webviews use Tauri's desktop `unstable` feature; this is a desktop shell, not a mobile port.
+
+## Native implementation
+
+Rust commands create and destroy child webviews, position/show/hide them, navigate and reload them, and evaluate the reader-mode extraction script. The Rust backend tracks tab history for back/forward controls, routes `window.open` requests back to React, and emits tab/download events to the compatibility bridge.
+
+Normal tabs use a shared application data directory. Incognito tabs use a separate process-specific data directory and native incognito mode where the platform supports it; on platforms without native incognito support this is an isolated temporary profile, not an in-memory Electron session. Closing the last private tab requests browsing-data cleanup and removes that temporary directory on a best-effort basis.
+
+The window commands also provide validated HTTP(S) external links, opening the system downloads folder, and native save-file export. Native downloads report started/finished events and use a safe filename in the system Downloads directory.
+
+## Compatibility boundary
+
+Electron remains the full native browser implementation and fallback. The following Electron behaviors are **not** claimed as Tauri parity:
+
+- Ghostery's external-request interception and cosmetic-filter IPC are not exposed by Tauri's high-level webview API. The Tauri settings UI disables that toggle instead of pretending that subresource blocking works.
+- Tauri's download hook does not expose Electron's pause/resume/cancel item API. Tauri reports native started/finished downloads, but those controls are disabled in its downloads panel.
+- Tauri's permission hook is synchronous. Saved allow/deny choices are honored; `ask` uses the platform default (which denies on Linux), and private tabs deny permission requests because the asynchronous React confirmation flow and `permissionsReady` bridge are Electron-only.
+- Native load-error, favicon and some history details depend on the platform webview. Reader mode uses JavaScript evaluation and does not claim a native readability engine.
+- Linux incognito isolation is temporary on-disk isolation. Windows and macOS have additional WebView2/WKWebView version requirements documented by Tauri.
+
+See the repository README for the shared browser features and `electron/README.md` for the full Electron implementation. The [Electron/Tauri parity matrix](../docs/native-parity.md) records each capability and the remaining E2E gaps. The Crimson Eye canvas and its `eye-and-sides` layout are independent of this shell and are preserved unchanged.

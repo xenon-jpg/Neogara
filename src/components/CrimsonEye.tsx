@@ -73,6 +73,7 @@ export default function CrimsonEye() {
     const reducedMotion = typeof window.matchMedia === 'function'
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const bounds = canvas.getBoundingClientRect();
+    let pointerClient: [number, number] = [bounds.left + bounds.width / 2, bounds.top + bounds.height / 2];
     let pointer: [number, number] = [bounds.width / 2, bounds.height / 2];
     let windowSize: [number, number] = [bounds.width || PIXEL_W, bounds.height || PIXEL_H];
 
@@ -103,15 +104,14 @@ export default function CrimsonEye() {
       ((sceneLayout.eyeCenterX / aspect + 1) / 2) * windowSize[0],
       ((sceneLayout.eyeCenterY + 1) / 2) * windowSize[1],
     ];
+    const initialBounds = canvas.getBoundingClientRect();
+    pointerClient = [initialBounds.left + pointer[0], initialBounds.top + pointer[1]];
     const canvasObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitCanvas);
     canvasObserver?.observe(container);
     window.addEventListener('resize', fitCanvas);
 
     const onPointerMove = (event: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      pointer = [event.clientX - rect.left, event.clientY - rect.top];
-      windowSize = [rect.width, rect.height];
+      pointerClient = [event.clientX, event.clientY];
     };
     const onPointerDown = (event: PointerEvent) => {
       if (event.target instanceof Element && event.target.closest('.minimal-start')) {
@@ -140,6 +140,11 @@ export default function CrimsonEye() {
       const dt = clamp((now - previous) / 1000, 0.0001, 0.08);
       previous = now;
       const time = (now - start) / 1000;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        windowSize = [rect.width, rect.height];
+        pointer = [pointerClient[0] - rect.left, pointerClient[1] - rect.top];
+      }
       const state = controller.update(dt, time, pointer, windowSize, aspect, now / 1000, !reducedMotion, sceneLayout);
       const frame = renderer.renderFrame(
         time,
