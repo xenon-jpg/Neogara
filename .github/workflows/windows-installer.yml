@@ -73,8 +73,8 @@ jobs:
             throw new Error(`Missing ${updateConfigPath}; the installed app would have no update feed`);
           }
           const updateConfig = yaml.load(fs.readFileSync(updateConfigPath, 'utf8'));
-          if (updateConfig?.provider !== 'github' || updateConfig?.owner !== 'xenon-jpg' || updateConfig?.repo !== 'Neogara' || updateConfig?.private !== true) {
-            throw new Error('app-update.yml does not select the private GitHub provider');
+          if (updateConfig?.provider !== 'github' || updateConfig?.owner !== 'xenon-jpg' || updateConfig?.repo !== 'Neogara' || updateConfig?.private === true) {
+            throw new Error('app-update.yml does not select the public GitHub provider default (runtime may still switch to the private provider when a token is configured)');
           }
           if (updateConfig?.verifyUpdateCodeSignature !== false) {
             throw new Error('app-update.yml must explicitly disable Authenticode verification for unsigned CI installers');
