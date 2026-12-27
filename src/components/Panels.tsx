@@ -29,7 +29,6 @@ import {
   X,
 } from 'lucide-react';
 import packageJson from '../../package.json';
-import appIcon from '../../src-tauri/icons/icon.png';
 import { SEARCH_ENGINES, formatBytes, hostname } from '../lib/browser';
 import { siteHostname } from '../lib/permissions';
 import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_LABELS, findShortcutConflict, shortcutFromEvent, shortcutLabel } from '../lib/shortcuts';
@@ -612,7 +611,7 @@ function SettingsPanelInner({
             <div className="shortcut-list">{SHORTCUT_ACTIONS.map((action) => <ShortcutEditor key={action} action={action} value={shortcuts[action]} shortcuts={shortcuts} onChange={(value) => onChange({ ...settings, shortcuts: { ...shortcuts, [action]: value } })} />)}</div>
             <div className="settings-actions shortcut-reset"><button type="button" className="secondary-button" onClick={() => onChange({ ...settings, shortcuts: { ...DEFAULT_SHORTCUTS } })}><RotateCcw size={14} /> Сбросить все горячие клавиши</button></div>
           </SettingsGroup>
-          <div className="settings-about"><img className="about-icon" src={appIcon} alt="" /><div><strong>Neogara</strong><span>Версия {packageJson.version}</span></div></div>
+          <div className="settings-about"><img className="about-icon" src="/icon.png" alt="" /><div><strong>Neogara</strong><span>Версия {packageJson.version}</span></div></div>
         </>}
       </div>
     </div>
