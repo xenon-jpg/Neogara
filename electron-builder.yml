@@ -2,13 +2,14 @@ appId: com.neogara.browser
 productName: Neogara
 directories:
   output: release
-# The feed stays in the private repository. The runtime token is read from
-# NEOGARA_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN; never put it in this file.
+# Default feed is the public GitHub provider. At runtime electron/updater.cjs
+# switches to the authenticated private provider only when a token is present
+# in NEOGARA_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN; never put it in this file.
 publish:
   provider: github
   owner: xenon-jpg
   repo: Neogara
-  private: true
+  private: false
 fileOptions:
   files:
     - dist/**/*

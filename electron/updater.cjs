@@ -2,12 +2,27 @@ const TOKEN_VARIABLES = ['NEOGARA_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'];
 const DEFAULT_INITIAL_DELAY = 10_000;
 const DEFAULT_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 
+const GITHUB_OWNER = 'xenon-jpg';
+const GITHUB_REPO = 'Neogara';
+
 function getGithubToken(env = process.env) {
   for (const name of TOKEN_VARIABLES) {
     const value = env?.[name];
     if (typeof value === 'string' && value.trim()) return value.trim();
   }
   return null;
+}
+
+/**
+ * Feed selection at runtime:
+ * - token present  -> private GitHub provider (API asset URLs, authenticated);
+ * - no token       -> public GitHub provider (works when the repo is public).
+ * The token is passed only in memory to setFeedURL; it is never written to
+ * app-update.yml or any other file inside the packaged app.
+ */
+function githubFeedOptions(token) {
+  const base = { provider: 'github', owner: GITHUB_OWNER, repo: GITHUB_REPO };
+  return token ? { ...base, private: true, token } : { ...base, private: false };
 }
 
 /**
@@ -105,15 +120,15 @@ async function startElectronAutoUpdate({
   if (!app?.isPackaged) return { started: false, reason: 'development' };
   if (platform !== 'win32') return { started: false, reason: 'unsupported-platform' };
 
+  // A token is optional: with one, updates use the authenticated private
+  // GitHub provider; without one, they use the public GitHub provider, which
+  // requires the release repository to be public.
   const token = getGithubToken(env);
-  if (!token) {
-    logger.warn('Neogara automatic updates are disabled: set NEOGARA_GITHUB_TOKEN (or GH_TOKEN/GITHUB_TOKEN) for the desktop process');
-    return { started: false, reason: 'missing-token' };
-  }
 
   // PrivateGitHubProvider reads GH_TOKEN/GITHUB_TOKEN when it creates its
-  // client. Keep the token in the main process environment only.
-  if (env === process.env) process.env.GH_TOKEN = token;
+  // client. Keep the resolved token in the main process environment only, so
+  // NEOGARA_GITHUB_TOKEN keeps priority over a pre-existing GH_TOKEN.
+  if (token && env === process.env) process.env.GH_TOKEN = token;
 
   let autoUpdater = providedUpdater;
   if (!autoUpdater) {
@@ -126,6 +141,14 @@ async function startElectronAutoUpdate({
   }
 
   configureAutoUpdater(autoUpdater, logger, token);
+  // Override the feed baked into app-update.yml: authenticated private feed
+  // when a token is configured, public feed otherwise.
+  autoUpdater.setFeedURL?.(githubFeedOptions(token));
+  logger.info?.(
+    token
+      ? 'Neogara automatic updates enabled (authenticated GitHub feed)'
+      : 'Neogara automatic updates enabled (public GitHub feed)',
+  );
   let checking = false;
   let stopped = false;
   const check = async () => {
@@ -153,6 +176,7 @@ async function startElectronAutoUpdate({
 
   return {
     started: true,
+    authenticated: Boolean(token),
     check,
     stop: () => {
       stopped = true;
@@ -165,10 +189,13 @@ async function startElectronAutoUpdate({
 module.exports = {
   DEFAULT_CHECK_INTERVAL,
   DEFAULT_INITIAL_DELAY,
+  GITHUB_OWNER,
+  GITHUB_REPO,
   allowedCrossOriginHeaders,
   configureAutoUpdater,
   createRedactingLogger,
   getGithubToken,
+  githubFeedOptions,
   redactToken,
   startElectronAutoUpdate,
 };

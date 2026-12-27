@@ -33,6 +33,13 @@ fn authorization(token: &str) -> String {
     format!("Bearer {}", token.trim())
 }
 
+/// The runtime token is optional: it is only needed while the release
+/// repository is private. On a public repository the same GitHub API
+/// requests work without an Authorization header.
+fn authorization_header(token: Option<&str>) -> Option<String> {
+    token.map(authorization)
+}
+
 #[derive(Deserialize)]
 struct GitHubRelease {
     assets: Vec<GitHubAsset>,
@@ -44,9 +51,9 @@ struct GitHubAsset {
     url: String,
 }
 
-/// Only GitHub's authenticated asset API is allowed to receive the runtime
-/// token. In particular, do not send it to a release web URL or to a CDN URL
-/// copied from an untrusted manifest.
+/// Only GitHub's asset API is allowed here. The optional runtime token is
+/// sent only to that API. In particular, do not send it to a release web URL
+/// or to a CDN URL copied from an untrusted manifest.
 fn github_asset_url(value: &str) -> Option<Url> {
     let url = Url::parse(value).ok()?;
     let asset_id = url.path().strip_prefix(GITHUB_ASSET_PATH_PREFIX)?;
@@ -111,19 +118,24 @@ fn http_client() -> Result<reqwest::Client, String> {
 }
 
 /// GitHub's web release-download URL does not accept a PAT on a private
-/// repository. Resolve both the manifest and its assets through the authenticated
+/// repository. Resolve both the manifest and its assets through the GitHub
 /// REST API instead; tauri-action writes API asset URLs into latest.json.
+/// The API asset URLs also work without a token on a public repository, so
+/// the Authorization header is only sent when a token is configured.
 ///
 /// The manifest request uses octet-stream explicitly: GitHub returns asset
 /// metadata for application/json, which is not an updater manifest. Reqwest's
 /// default redirect policy removes Authorization on a cross-origin redirect to
 /// GitHub's signed asset CDN.
-async fn latest_manifest(token: &str) -> Result<(Url, Value), String> {
+async fn latest_manifest(token: Option<&str>) -> Result<(Url, Value), String> {
     let client = http_client()?;
-    let response = client
+    let mut release_request = client
         .get(LATEST_RELEASE_URL)
-        .header(reqwest::header::AUTHORIZATION, authorization(token))
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+    if let Some(header) = authorization_header(token) {
+        release_request = release_request.header(reqwest::header::AUTHORIZATION, header);
+    }
+    let response = release_request
         .send()
         .await
         .map_err(|error| format!("Could not query the latest release: {error}"))?;
@@ -140,10 +152,13 @@ async fn latest_manifest(token: &str) -> Result<(Url, Value), String> {
     let manifest_url = manifest_asset_url(&release)
         .ok_or_else(|| "The latest release has no valid latest.json asset".to_string())?;
 
-    let response = client
+    let mut manifest_request = client
         .get(manifest_url.clone())
-        .header(reqwest::header::AUTHORIZATION, authorization(token))
-        .header(reqwest::header::ACCEPT, "application/octet-stream")
+        .header(reqwest::header::ACCEPT, "application/octet-stream");
+    if let Some(header) = authorization_header(token) {
+        manifest_request = manifest_request.header(reqwest::header::AUTHORIZATION, header);
+    }
+    let response = manifest_request
         .send()
         .await
         .map_err(|error| format!("Could not download the update manifest: {error}"))?;
@@ -169,10 +184,13 @@ pub(crate) fn spawn_auto_update(app: &AppHandle) {
     if cfg!(debug_assertions) || !cfg!(windows) {
         return;
     }
-    let Some(token) = github_token() else {
-        eprintln!("Neogara automatic updates are disabled: set NEOGARA_GITHUB_TOKEN (or GH_TOKEN/GITHUB_TOKEN) for the desktop process");
-        return;
-    };
+    // Optional on a public repository; required only while it stays private.
+    let token = github_token();
+    if token.is_some() {
+        eprintln!("Neogara automatic updates enabled (authenticated GitHub feed)");
+    } else {
+        eprintln!("Neogara automatic updates enabled (public GitHub feed)");
+    }
     let app = app.clone();
 
     tauri::async_runtime::spawn(async move {
@@ -182,7 +200,7 @@ pub(crate) fn spawn_auto_update(app: &AppHandle) {
             // Release assets are replaced on every publish, so their IDs (and
             // therefore the manifest API URL) must be resolved afresh.
             let update_result = async {
-                let (manifest_url, manifest) = latest_manifest(&token).await?;
+                let (manifest_url, manifest) = latest_manifest(token.as_deref()).await?;
                 let updater = app
                     .updater_builder()
                     .timeout(REQUEST_TIMEOUT)
@@ -191,9 +209,12 @@ pub(crate) fn spawn_auto_update(app: &AppHandle) {
                         // restore_update intentionally drops the builder's
                         // timeout from the restored Update. Apply the same
                         // bound in the client used for its download too.
-                        builder
-                            .configure_client(|client| client.timeout(REQUEST_TIMEOUT))
-                            .header("Authorization", authorization(&token))
+                        let builder =
+                            builder.configure_client(|client| client.timeout(REQUEST_TIMEOUT));
+                        match authorization_header(token.as_deref()) {
+                            Some(header) => builder.header("Authorization", header),
+                            None => Ok(builder),
+                        }
                     })
                     .and_then(|builder| builder.build())
                     .map_err(|error| error.to_string())?;
@@ -236,7 +257,10 @@ pub(crate) fn spawn_auto_update(app: &AppHandle) {
 mod tests {
     use serde_json::json;
 
-    use super::{authorization, github_asset_url, token_from, validate_manifest_asset_urls};
+    use super::{
+        authorization, authorization_header, github_asset_url, token_from,
+        validate_manifest_asset_urls,
+    };
 
     #[test]
     fn token_lookup_prefers_the_application_specific_variable() {
@@ -269,6 +293,15 @@ mod tests {
     #[test]
     fn authorization_does_not_expose_whitespace() {
         assert_eq!(authorization(" test-token "), "Bearer test-token");
+    }
+
+    #[test]
+    fn authorization_header_is_optional_for_public_repositories() {
+        assert_eq!(authorization_header(None), None);
+        assert_eq!(
+            authorization_header(Some(" test-token ")).as_deref(),
+            Some("Bearer test-token")
+        );
     }
 
     #[test]

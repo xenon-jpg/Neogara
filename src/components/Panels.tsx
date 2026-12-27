@@ -3,7 +3,9 @@ import {
   Bookmark,
   Check,
   Clock3,
+  Copy,
   Download,
+  EllipsisVertical,
   ExternalLink,
   EyeOff,
   Folder,
@@ -16,16 +18,18 @@ import {
   Moon,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   Search,
   ShieldCheck,
   Square,
+  Star,
   Sun,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { SEARCH_ENGINES, formatBytes, formatTime, hostname } from '../lib/browser';
+import { SEARCH_ENGINES, formatBytes, hostname } from '../lib/browser';
 import { siteHostname } from '../lib/permissions';
 import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_LABELS, findShortcutConflict, shortcutFromEvent, shortcutLabel } from '../lib/shortcuts';
 import type {
@@ -57,12 +61,38 @@ export function PanelHeader({ icon, title, subtitle, action }: PanelHeaderProps)
 
 interface HistoryPanelProps {
   entries: HistoryEntry[];
+  bookmarkedUrls: ReadonlySet<string>;
   onNavigate: (url: string) => void;
+  onOpenInNewTab: (url: string) => void;
+  onRemove: (id: string) => void;
+  onRemoveMany: (ids: string[]) => void;
+  onToggleBookmark: (entry: HistoryEntry) => void;
   onClear: () => void;
 }
 
-function HistoryPanelInner({ entries, onNavigate, onClear }: HistoryPanelProps) {
+function historyDayKey(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+function historyDayLabel(timestamp: number): string {
+  const date = new Date(timestamp);
+  const startOfDay = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86_400_000);
+  const formatted = date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+  if (dayDiff === 0) return `Сегодня — ${formatted}`;
+  if (dayDiff === 1) return `Вчера — ${formatted}`;
+  return formatted;
+}
+
+function historyClock(timestamp: number): string {
+  return new Date(timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
+
+function HistoryPanelInner({ entries, bookmarkedUrls, onNavigate, onOpenInNewTab, onRemove, onRemoveMany, onToggleBookmark, onClear }: HistoryPanelProps) {
   const [query, setQuery] = useState('');
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
+  const [menuEntryId, setMenuEntryId] = useState<string | null>(null);
   const searchText = useMemo(
     () => entries.map((entry) => `${entry.title} ${entry.url}`.toLowerCase()),
     [entries],
@@ -72,6 +102,62 @@ function HistoryPanelInner({ entries, onNavigate, onClear }: HistoryPanelProps) 
     if (!needle) return entries;
     return entries.filter((_, index) => searchText[index].includes(needle));
   }, [entries, query, searchText]);
+  const groups = useMemo(() => {
+    const grouped: Array<{ key: string; label: string; items: HistoryEntry[] }> = [];
+    const byKey = new Map<string, { key: string; label: string; items: HistoryEntry[] }>();
+    for (const entry of filtered) {
+      const key = historyDayKey(entry.visitedAt);
+      let group = byKey.get(key);
+      if (!group) {
+        group = { key, label: historyDayLabel(entry.visitedAt), items: [] };
+        byKey.set(key, group);
+        grouped.push(group);
+      }
+      group.items.push(entry);
+    }
+    return grouped;
+  }, [filtered]);
+  useEffect(() => {
+    setSelectedIds((current) => {
+      if (!current.size) return current;
+      const valid = new Set(entries.map((entry) => entry.id));
+      const next = new Set([...current].filter((id) => valid.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [entries]);
+  useEffect(() => {
+    setMenuEntryId(null);
+  }, [query]);
+  useEffect(() => {
+    if (!menuEntryId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuEntryId(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [menuEntryId]);
+  const toggleSelected = (id: string, checked: boolean) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+  const deleteSelected = () => {
+    if (!selectedIds.size) return;
+    onRemoveMany([...selectedIds]);
+    setSelectedIds(new Set());
+    setMenuEntryId(null);
+  };
+  const copyEntryUrl = async (entry: HistoryEntry) => {
+    try {
+      await navigator.clipboard?.writeText(entry.url);
+    } catch {
+      // Clipboard may be unavailable in some webview contexts; the URL stays visible in the row.
+    }
+    setMenuEntryId(null);
+  };
   return (
     <div className="panel-body">
       <PanelHeader
@@ -81,13 +167,78 @@ function HistoryPanelInner({ entries, onNavigate, onClear }: HistoryPanelProps) 
         action={entries.length > 0 ? <button className="icon-button subtle" onClick={onClear} title="Очистить историю"><Trash2 size={16} /></button> : undefined}
       />
       <label className="panel-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти в истории" /></label>
+      {selectedIds.size > 0 && (
+        <div className="history-selection-bar">
+          <span>Выбрано: {selectedIds.size}</span>
+          <div className="history-selection-actions">
+            <button type="button" onClick={() => setSelectedIds(new Set(filtered.map((entry) => entry.id)))}>Выбрать все</button>
+            <button type="button" className="danger" onClick={deleteSelected}><Trash2 size={13} />Удалить</button>
+            <button type="button" onClick={() => setSelectedIds(new Set())}>Сбросить</button>
+          </div>
+        </div>
+      )}
       <div className="panel-list">
-        {filtered.length ? filtered.map((entry) => (
-          <button className="history-row" key={entry.id} onClick={() => onNavigate(entry.url)}>
-            <span className="row-favicon">{hostname(entry.url).slice(0, 1).toUpperCase()}</span>
-            <span className="row-copy"><strong>{entry.title || hostname(entry.url)}</strong><span>{entry.url}</span><small>{formatTime(entry.visitedAt)}</small></span>
-            <ExternalLink size={14} className="row-action-icon" />
-          </button>
+        {groups.length ? groups.map((group) => (
+          <section key={group.key}>
+            <h3 className="history-group-title">{group.label}</h3>
+            {group.items.map((entry) => {
+              const domain = hostname(entry.url);
+              const title = entry.title || domain;
+              const bookmarked = bookmarkedUrls.has(entry.url);
+              const selected = selectedIds.has(entry.id);
+              const menuOpen = menuEntryId === entry.id;
+              return (
+                <div className={`history-row ${selected ? 'selected' : ''}`} key={entry.id}>
+                  <input
+                    className="history-check"
+                    type="checkbox"
+                    checked={selected}
+                    onChange={(event) => toggleSelected(entry.id, event.target.checked)}
+                    aria-label={`Выбрать: ${title}`}
+                  />
+                  <span className="history-time">{historyClock(entry.visitedAt)}</span>
+                  <button type="button" className="history-open" onClick={() => onNavigate(entry.url)} title={entry.url}>
+                    <span className="row-favicon">{domain.slice(0, 1).toUpperCase()}</span>
+                    <span className="row-copy">
+                      <strong><span className="history-title-text">{title}</span><span className="history-domain">{domain}</span></strong>
+                      <span>{entry.url}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`history-star ${bookmarked ? 'active' : ''}`}
+                    onClick={() => onToggleBookmark(entry)}
+                    title={bookmarked ? 'Удалить из закладок' : 'Добавить в закладки'}
+                    aria-label={bookmarked ? 'Удалить из закладок' : 'Добавить в закладки'}
+                    aria-pressed={bookmarked}
+                  >
+                    <Star size={15} fill={bookmarked ? 'currentColor' : 'none'} />
+                  </button>
+                  <div className="history-menu-wrap">
+                    <button
+                      type="button"
+                      className="icon-button subtle"
+                      onClick={() => setMenuEntryId(menuOpen ? null : entry.id)}
+                      aria-label="Меню записи"
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                    >
+                      <EllipsisVertical size={16} />
+                    </button>
+                    {menuOpen && (
+                      <div className="history-menu" role="menu" onClick={(event) => event.stopPropagation()}>
+                        <button type="button" role="menuitem" onClick={() => { setMenuEntryId(null); onNavigate(entry.url); }}><ExternalLink size={13} />Открыть</button>
+                        <button type="button" role="menuitem" onClick={() => { setMenuEntryId(null); onOpenInNewTab(entry.url); }}><Plus size={13} />Открыть в новой вкладке</button>
+                        <button type="button" role="menuitem" onClick={() => void copyEntryUrl(entry)}><Copy size={13} />Копировать ссылку</button>
+                        <button type="button" role="menuitem" onClick={() => { onToggleBookmark(entry); setMenuEntryId(null); }}><Star size={13} fill={bookmarked ? 'currentColor' : 'none'} />{bookmarked ? 'Удалить из закладок' : 'Добавить в закладки'}</button>
+                        <button type="button" role="menuitem" className="danger" onClick={() => { onRemove(entry.id); setMenuEntryId(null); }}><Trash2 size={13} />Удалить запись</button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
         )) : <div className="panel-empty"><span><History size={25} /></span><h3>{query ? 'Ничего не найдено' : 'История пока пуста'}</h3><p>{query ? 'Попробуй другой запрос.' : 'Открывай сайты — Neogara бережно сохранит маршрут.'}</p></div>}
       </div>
       <div className="panel-footnote"><Clock3 size={13} /> Хранится только на этом устройстве</div>

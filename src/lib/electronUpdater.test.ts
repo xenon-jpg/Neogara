@@ -6,6 +6,7 @@ const {
   allowedCrossOriginHeaders,
   configureAutoUpdater,
   getGithubToken,
+  githubFeedOptions,
   redactToken,
   startElectronAutoUpdate,
 } = require('../../electron/updater.cjs');
@@ -86,17 +87,58 @@ describe('Electron automatic updates', () => {
     expect(requests.every((request) => request.authorization === 'token test-token')).toBe(true);
   });
 
-  it('does not start in development or without a runtime token', async () => {
+  it('selects the private feed only when a token is present', () => {
+    expect(githubFeedOptions('test-token')).toEqual({
+      provider: 'github',
+      owner: 'xenon-jpg',
+      repo: 'Neogara',
+      private: true,
+      token: 'test-token',
+    });
+    expect(githubFeedOptions(null)).toEqual({
+      provider: 'github',
+      owner: 'xenon-jpg',
+      repo: 'Neogara',
+      private: false,
+    });
+  });
+
+  it('does not start in development, but does start without a runtime token (public feed)', async () => {
     const logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
     await expect(startElectronAutoUpdate({ app: { isPackaged: false }, logger })).resolves.toMatchObject({ started: false, reason: 'development' });
-    await expect(startElectronAutoUpdate({ app: { isPackaged: true }, platform: 'win32', env: {}, logger })).resolves.toMatchObject({ started: false, reason: 'missing-token' });
-    expect(logger.warn).toHaveBeenCalledOnce();
+
+    const updater = {
+      on: vi.fn(),
+      setFeedURL: vi.fn(),
+      checkForUpdatesAndNotify: vi.fn().mockResolvedValue(null),
+    };
+    const controller = await startElectronAutoUpdate({
+      app: { isPackaged: true },
+      platform: 'win32',
+      env: {},
+      logger,
+      autoUpdater: updater,
+      setTimeoutFn: () => 1,
+      setIntervalFn: () => 2,
+      clearTimeoutFn: vi.fn(),
+      clearIntervalFn: vi.fn(),
+    });
+    expect(controller).toMatchObject({ started: true, authenticated: false });
+    expect(updater.setFeedURL).toHaveBeenCalledWith({
+      provider: 'github',
+      owner: 'xenon-jpg',
+      repo: 'Neogara',
+      private: false,
+    });
+    expect(logger.warn).not.toHaveBeenCalled();
+    controller.stop();
   });
 
   it('enables automatic download and install on quit without overlapping checks', async () => {
     const listeners = new Map<string, (payload?: unknown) => void>();
     const updater = {
       on: vi.fn((event: string, callback: (payload?: unknown) => void) => listeners.set(event, callback)),
+      setFeedURL: vi.fn(),
       checkForUpdatesAndNotify: vi.fn().mockResolvedValue(null),
     };
     let scheduled: (() => void) | undefined;
@@ -117,6 +159,13 @@ describe('Electron automatic updates', () => {
     });
 
     expect(controller.started).toBe(true);
+    expect(updater.setFeedURL).toHaveBeenCalledWith({
+      provider: 'github',
+      owner: 'xenon-jpg',
+      repo: 'Neogara',
+      private: true,
+      token: 'test-token',
+    });
     expect(updater).toMatchObject({ autoDownload: true, autoInstallEvent: 'onQuit', allowDowngrade: false, disableDifferentialDownload: true });
     expect(listeners.has('error')).toBe(true);
     await controller.check();

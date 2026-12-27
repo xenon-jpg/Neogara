@@ -93,9 +93,11 @@ npm run dist:win
 
 Текущий опубликованный канал — Windows x64 NSIS. Для Tauri в этом репозитории требуется Rust **1.94 или новее** (задано в `src-tauri/Cargo.toml`). React и preload не получают updater API или runtime token: он остаётся в Electron main process или Rust process.
 
-### Одна настройка на вашем ПК
+### Токен нужен только для приватного репозитория
 
-Репозиторий остаётся **private**, поэтому обновления требуют authenticated GitHub requests. Создайте fine-grained Personal Access Token с доступом только к `xenon-jpg/Neogara` и permission **Contents: Read** (без write). Не используйте token с широкими правами и не публикуйте его в репозитории, chat или issue.
+Оба updater’а сами выбирают режим: если токен задан в окружении desktop-процесса, используется authenticated private GitHub feed; если токена нет, используется обычный публичный GitHub feed — он работает, когда репозиторий публичный, и пользователям ничего настраивать не нужно.
+
+Пока репозиторий **private**, токен обязателен. Создайте fine-grained Personal Access Token с доступом только к `xenon-jpg/Neogara` и permission **Contents: Read** (без write). Не используйте token с широкими правами и не публикуйте его в репозитории, chat или issue.
 
 Задайте токен для desktop process как `NEOGARA_GITHUB_TOKEN` (подойдут также `GH_TOKEN` или `GITHUB_TOKEN`). Например, в PowerShell:
 
@@ -103,7 +105,7 @@ npm run dist:win
 [Environment]::SetEnvironmentVariable('NEOGARA_GITHUB_TOKEN', '<read-only-token>', 'User')
 ```
 
-Закройте все процессы Neogara и запустите packaged application заново: переменные, заданные после запуска, не меняют окружение уже работающего процесса. Token виден процессам того же пользователя; используйте минимально необходимые права и регулярно обновляйте token.
+Закройте все процессы Neogara и запустите packaged application заново: переменные, заданные после запуска, не меняют окружение уже работающего процесса. Token виден процессам того же пользователя; используйте минимально необходимые права и регулярно обновляйте token. На публичном репозитории эти переменные нужно снять, иначе приложение останется в приватном режиме.
 
 ### Signing keys и Actions secrets
 
@@ -142,7 +144,7 @@ Release собирается как draft и становится опублик
 
 **Важно:** существующий release `v0.1.0` не имеет updater feed и не может быть retrofitted с автоматическими updates. Первый updater-enabled build нужно установить вручную один раз; только следующие Releases будут обновляться автоматически.
 
-CI installers по-прежнему не подписаны Authenticode certificate, поэтому Windows SmartScreen может предупреждать. Electron update manifest подписан Ed25519; проверка Authenticode отключена только потому, что в CI нет certificate. Electron использует полный installer download с проверкой SHA-512: private GitHub provider резолвит assets по API ID, поэтому filename-based blockmap URL для него недействителен. Tauri проверяет minisign signature перед установкой. CI дополнительно проверяет, что `app-update.yml` содержит публичный trust key и не содержит runtime token. Локальная установка Windows и end-to-end install update этим workflow не доказаны.
+CI installers по-прежнему не подписаны Authenticode certificate, поэтому Windows SmartScreen может предупреждать. Electron update manifest подписан Ed25519; проверка Authenticode отключена только потому, что в CI нет certificate. Electron использует полный installer download с проверкой SHA-512: GitHub-провайдеры (особенно private) резолвят assets по API ID или release URL, поэтому filename-based blockmap URL для него не используется (`disableDifferentialDownload = true`). Tauri проверяет minisign signature перед установкой. CI дополнительно проверяет, что `app-update.yml` содержит публичный trust key и не содержит runtime token. Локальная установка Windows и end-to-end install update этим workflow не доказаны.
 
 ## Тесты и сборка
 
