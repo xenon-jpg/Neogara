@@ -31,7 +31,17 @@ jobs:
       - name: Build frontend
         run: npm run build
       - name: Build NSIS installer
-        run: npm run dist:win
+        run: |
+          npm run dist:win 2>&1 | Tee-Object -FilePath installer-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload installer build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-build-log
+          path: installer-build.log
+          if-no-files-found: warn
+          retention-days: 1
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
