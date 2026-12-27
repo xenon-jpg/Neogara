@@ -160,8 +160,9 @@ async fn latest_manifest(token: &str) -> Result<(Url, Value), String> {
 /// Keep credentials in the native process. The React webview never receives
 /// the token and does not need updater plugin capabilities.
 pub(crate) fn spawn_auto_update(app: &AppHandle) {
-    // Development and smoke launches must not access the update feed.
-    if cfg!(debug_assertions) {
+    // Development, smoke launches and non-Windows targets must not access the
+    // Windows-only update channel.
+    if cfg!(debug_assertions) || !cfg!(windows) {
         return;
     }
     let Some(token) = github_token() else {

@@ -23,7 +23,7 @@ Normal tabs use a shared application data directory. Incognito tabs use a separa
 
 The window commands also provide validated HTTP(S) external links, opening the system downloads folder, and native save-file export. Native downloads report started/finished events and use a safe filename in the system Downloads directory.
 
-The updater runs entirely in the Rust process. Release builds resolve the latest release and its `latest.json` through the authenticated GitHub asset API after startup and every six hours, then download and verify the signed NSIS package before installation. Only GitHub asset API URLs are allowed to receive the runtime token; development builds skip update requests. `NEOGARA_GITHUB_TOKEN` (or `GH_TOKEN`/`GITHUB_TOKEN`) is read only from the native process environment; it is never sent to React. See the repository README for token and signing-key setup and the first manual updater-enabled release requirement.
+The updater runs entirely in the Rust process. Packaged Windows release builds resolve the latest release and its `latest.json` through the authenticated GitHub asset API after startup and every six hours, then download and verify the signed NSIS package before installation. Only GitHub asset API URLs are allowed to receive the runtime token; development builds skip update requests. `NEOGARA_GITHUB_TOKEN` (or `GH_TOKEN`/`GITHUB_TOKEN`) is read only from the native process environment; it is never sent to React. See the repository README for token and signing-key setup and the first manual updater-enabled release requirement.
 
 ## Compatibility boundary
 

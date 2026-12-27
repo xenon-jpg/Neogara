@@ -47,11 +47,32 @@ jobs:
       - name: Verify signed Electron update metadata
         if: github.event_name == 'workflow_dispatch'
         shell: bash
+        env:
+          ELECTRON_BUILDER_UPDATE_SIGN_KEY: ${{ secrets.ELECTRON_BUILDER_UPDATE_SIGN_KEY }}
+          VERIFY_CONFIG: ${{ runner.temp }}/neogara-electron-update-verify.json
         run: |
           set -euo pipefail
           test -f release/latest.yml
           grep -Eq '^(signature|signatures):' release/latest.yml
           find release -maxdepth 1 -type f -name '*.blockmap' -print -quit | grep -q .
+          # Derive only the public trust key in memory. The private key remains
+          # in the Actions secret and is never written to the workspace.
+          node <<'NODE'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const privateKey = crypto.createPrivateKey(
+            Buffer.from(process.env.ELECTRON_BUILDER_UPDATE_SIGN_KEY, 'base64'),
+          );
+          const publicKey = crypto.createPublicKey(privateKey).export({
+            type: 'spki',
+            format: 'pem',
+          }).toString();
+          fs.writeFileSync(process.env.VERIFY_CONFIG, JSON.stringify({
+            directories: { output: 'release' },
+            updateManifest: { publicKey },
+          }), { mode: 0o600 });
+          NODE
+          npx electron-builder sign-update-manifest release/latest.yml --verify -c "$VERIFY_CONFIG"
       - name: Upload installer and updater artifacts
         uses: actions/upload-artifact@v4
         with:
