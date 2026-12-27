@@ -110,6 +110,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .address-security { width: 36px; display: flex; justify-content: center; flex: none; color: var(--muted); }
 .address-bar.focused .address-security { color: var(--accent); }
 .address-bar input { width: 100%; min-width: 0; height: 100%; padding: 0 4px 0 0; border: 0; background: transparent; color: var(--text); font-size: 12px; font-weight: 500; }
+.address-bar input:focus-visible { outline: none; }
 .address-bar input::placeholder { color: var(--muted-dark); }
 .address-clear, .address-go { width: 27px; height: 27px; display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); }
 .address-clear:hover, .address-go:hover { color: var(--text); background: var(--field-hover); }

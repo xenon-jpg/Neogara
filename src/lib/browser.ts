@@ -63,6 +63,30 @@ export function resolveAddress(input: string, engine: SearchEngine = 'brave'): s
   return `${SEARCH_ENGINES[engine].base}${encodeURIComponent(value)}`;
 }
 
+/** Keeps the entered phrase visible when a search engine redirects to a result URL. */
+export function displayAddress(value: string | null): string {
+  if (!value) return '';
+  try {
+    const url = new URL(value);
+    const hostname = url.hostname.toLowerCase().replace(/^www\./, '');
+    const pathname = url.pathname.replace(/\/+$/, '');
+
+    for (const { base } of Object.values(SEARCH_ENGINES)) {
+      const searchUrl = new URL(base);
+      const searchHostname = searchUrl.hostname.toLowerCase().replace(/^www\./, '');
+      const searchPathname = searchUrl.pathname.replace(/\/+$/, '');
+      if (hostname !== searchHostname || pathname !== searchPathname) continue;
+
+      const parameter = Array.from(searchUrl.searchParams.keys())[0];
+      const query = parameter ? url.searchParams.get(parameter) : null;
+      if (query !== null) return query;
+    }
+  } catch {
+    // Non-URL input is already in the form the user wants to see.
+  }
+  return value;
+}
+
 export function displayUrl(value: string | null): string {
   if (!value) return '';
   try {

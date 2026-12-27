@@ -39,6 +39,7 @@ import {
   serializeBookmarksHtml,
 } from './lib/bookmarks';
 import {
+  displayAddress,
   hostname,
   isWebUrl,
   makeId,
@@ -597,7 +598,7 @@ export default function App() {
     const tab = createTab(url, incognito, { ...options, ...(!incognito && groupFilter ? { groupId: groupFilter } : {}) });
     setTabs((current) => [...current, tab]);
     setActiveTabId(tab.id);
-    setAddress(url || '');
+    setAddress(displayAddress(url));
     setPanel(null);
     setTabSearchOpen(false);
     setTabMenu(null);
@@ -691,7 +692,7 @@ export default function App() {
       readingMode: false,
     } : tab));
     setActiveTabId(id);
-    setAddress(resolved);
+    setAddress(displayAddress(resolved));
     setPanel(null);
     readerRequestRef.current += 1;
     setReaderContent(null);
@@ -992,7 +993,7 @@ export default function App() {
     if (groupFilter && !tabGroups.some((group) => group.id === groupFilter)) setGroupFilter(null);
   }, [groupFilter, tabGroups]);
   useEffect(() => {
-    setAddress(activeTab?.url || '');
+    setAddress(displayAddress(activeTab?.url || null));
     setAddressFocused(false);
   }, [activeTabId, activeTab?.url]);
   useEffect(() => {

@@ -78,6 +78,7 @@ describe('App settings persistence and effects', () => {
       const src = document.querySelector('iframe')?.getAttribute('src') || '';
       expect(src).toContain('https://www.google.com/search?q=neogara%20test');
     });
+    expect((screen.getByRole('textbox', { name: 'Адресная строка' }) as HTMLInputElement).value).toBe('neogara test');
   });
 
   it('resets settings without deleting personal data', async () => {
