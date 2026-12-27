@@ -2,6 +2,8 @@ appId: com.neogara.browser
 productName: Neogara
 directories:
   output: release
+# Releases are uploaded by the workflow's gh step; do not embed an updater feed.
+publish: null
 fileOptions:
   files:
     - dist/**/*
@@ -16,6 +18,8 @@ nativeModules:
 artifactName: "Neogara-Setup-${version}-${arch}.${ext}"
 win:
   icon: src-tauri/icons/icon.ico
+  # CI artifacts are intentionally unsigned until a certificate is configured.
+  sign: false
   target:
     - target: nsis
       arch:
