@@ -1,0 +1,79 @@
+name: Windows installer
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Git tag for the release (for example v0.1.0)
+        required: true
+        type: string
+
+concurrency:
+  group: windows-installer
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Windows x64 installer
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.2
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build frontend
+        run: npm run build
+      - name: Build NSIS installer
+        run: npm run dist:win
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neogara-windows-x64
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: neogara-windows-x64
+          path: release
+      - name: Publish Windows installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release_tag must look like v0.1.0"
+            exit 1
+          fi
+          mapfile -t installers < <(find release -type f -name '*.exe' -print)
+          if (( ${#installers[@]} == 0 )); then
+            echo "::error::No Windows installer artifact was downloaded"
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${installers[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${installers[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Neogara $RELEASE_TAG" \
+              --notes "Windows x64 installer for Neogara $RELEASE_TAG. This CI build is unsigned."
+          fi

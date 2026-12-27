@@ -70,6 +70,20 @@ sudo apt install libnss3 libatk-bridge2.0-0 libgtk-3-0 libxss1 libasound2
 
 Также нужен графический сеанс. Локально в headless-среде используй Xvfb; CI запускает desktop-окно под Xvfb и выполняет interaction E2E.
 
+## Windows установщик
+
+`.github/workflows/windows-installer.yml` собирает NSIS `.exe` для Windows x64 на `windows-latest` и сохраняет artifact в GitHub Actions. После попадания workflow в `main` его можно запустить вручную: **Actions → Windows installer → Run workflow**, выбрав ветку и `release_tag`, например `v0.1.0`. Workflow создаст или обновит GitHub Release и загрузит туда `.exe`.
+
+Локальная Windows-сборка:
+
+```bat
+npm ci
+npm run build
+npm run dist:win
+```
+
+Файл появится в `release/`. CI-сборка пока unsigned: Windows SmartScreen может показать предупреждение до появления code signing certificate.
+
 ## Тесты и сборка
 
 ```bash
