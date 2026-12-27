@@ -16,6 +16,7 @@ import {
   Pin,
   PictureInPicture2,
   Plus,
+  Puzzle,
   RotateCw,
   Search,
   Settings as SettingsIcon,
@@ -29,6 +30,7 @@ import {
 import StartPage from './components/StartPage';
 import { BookmarksPanel, DownloadsPanel, HistoryPanel, SettingsPanel } from './components/Panels';
 import PermissionsPanel from './components/PermissionsPanel';
+import ExtensionsPanel from './components/ExtensionsPanel';
 import ReaderView from './components/ReaderView';
 import TabContextMenu from './components/TabContextMenu';
 import TabSearch from './components/TabSearch';
@@ -48,7 +50,9 @@ import {
   resolveAddress,
 } from './lib/browser';
 import {
+  EXTENSIONS_PAGE_URL,
   internalPageFromUrl,
+  internalPageToUrl,
   isInternalPageUrl,
   SETTINGS_PAGE_URL,
 } from './lib/internalPages';
@@ -80,6 +84,7 @@ import type {
   SitePermissionMap,
   Tab,
   TabGroup,
+  UpdateInfo,
 } from './types';
 
 const WebViewTag = 'webview' as unknown as React.ElementType;
@@ -101,6 +106,18 @@ function isDesktop(): boolean {
 
 function isSettingsTab(tab: Tab | undefined): boolean {
   return Boolean(tab && (tab.internalPage === 'settings' || internalPageFromUrl(tab.url) === 'settings'));
+}
+
+function isExtensionsTab(tab: Tab | undefined): boolean {
+  return Boolean(tab && (tab.internalPage === 'extensions' || internalPageFromUrl(tab.url) === 'extensions'));
+}
+
+function isInternalTab(tab: Tab | undefined): boolean {
+  return isSettingsTab(tab) || isExtensionsTab(tab);
+}
+
+function internalTabTitle(page: 'settings' | 'extensions'): string {
+  return page === 'extensions' ? 'Расширения' : 'Настройки';
 }
 
 interface BrowserView {
@@ -131,10 +148,10 @@ interface WebViewEvent extends Event {
 
 export function createTab(url: string | null = null, incognito = false, options: { pinned?: boolean; groupId?: string } = {}): Tab {
   const internalPage = internalPageFromUrl(url);
-  const pageUrl = internalPage ? SETTINGS_PAGE_URL : url;
+  const pageUrl = internalPage ? internalPageToUrl(internalPage) : url;
   return {
     id: makeId(),
-    title: internalPage === 'settings' ? 'Настройки' : pageUrl ? hostname(pageUrl) : '',
+    title: internalPage ? internalTabTitle(internalPage) : pageUrl ? hostname(pageUrl) : '',
     url: pageUrl,
     ...(internalPage ? { internalPage } : {}),
     ...(incognito ? { incognito: true } : {}),
@@ -191,9 +208,9 @@ export function loadTabs(restore = true): Tab[] {
         ...tab,
         // Keep the persisted alias only long enough to recognize it, then
         // canonicalize the in-memory tab (and the next storage write).
-        url: internalPage ? SETTINGS_PAGE_URL : tab.url,
+        url: internalPage ? internalPageToUrl(internalPage) : tab.url,
         internalPage,
-        title: internalPage ? 'Настройки' : tab.url ? tab.title : '',
+        title: internalPage ? internalTabTitle(internalPage) : tab.url ? tab.title : '',
         loading: Boolean(tab.url && !internalPage),
         error: undefined,
         reloadToken: 0,
@@ -667,6 +684,8 @@ export default function App() {
   const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [readerContent, setReaderContent] = useState<ReaderContent | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -701,7 +720,7 @@ export default function App() {
   // Native child webviews are separate OS widgets. Hide them whenever a React
   // overlay would otherwise be covered by the widget, not just by CSS z-index.
   const nativeOverlay = Boolean(
-    panel || tabSearchOpen || tabMenu || isSettingsTab(activeTab) || activeTab?.error || (activeTab?.readingMode && activeTab.url),
+    panel || tabSearchOpen || tabMenu || isInternalTab(activeTab) || activeTab?.error || (activeTab?.readingMode && activeTab.url),
   );
 
   const notify = useCallback((message: string) => {
@@ -783,7 +802,7 @@ export default function App() {
       // tab with the internal settings page. Such an event must not turn the
       // settings tab back into a web tab. Explicit navigation patches (Home)
       // include internalPage and are allowed through.
-      if (isSettingsTab(tab) && !Object.prototype.hasOwnProperty.call(patch, 'internalPage')) return current;
+      if (isInternalTab(tab) && !Object.prototype.hasOwnProperty.call(patch, 'internalPage')) return current;
       // Native events often repeat the current loading/title/history state.
       // Keep the existing references in that case so unrelated consumers do
       // not rerender and persistence effects do not rewrite storage.
@@ -871,6 +890,19 @@ export default function App() {
     openNewTab(SETTINGS_PAGE_URL, false);
   }, [openNewTab, tabs]);
 
+  const openExtensions = useCallback(() => {
+    const existing = tabs.find((tab) => isExtensionsTab(tab) && !tab.incognito);
+    if (existing) {
+      setActiveTabId(existing.id);
+      setPanel(null);
+      setTabSearchOpen(false);
+      setTabMenu(null);
+      setAddress(EXTENSIONS_PAGE_URL);
+      return;
+    }
+    openNewTab(EXTENSIONS_PAGE_URL, false);
+  }, [openNewTab, tabs]);
+
   const openIncognitoTab = useCallback(() => {
     if (!isDesktop()) {
       notify('Инкогнито доступно в desktop-версии');
@@ -955,7 +987,7 @@ export default function App() {
       ...tab,
       url: resolved,
       internalPage,
-      title: internalPage === 'settings' ? 'Настройки' : hostname(resolved),
+      title: internalPage ? internalTabTitle(internalPage) : hostname(resolved),
       loading: Boolean(!internalPage),
       error: undefined,
       canGoBack: false,
@@ -1052,7 +1084,7 @@ export default function App() {
   }, [activeTabId]);
 
   const reload = useCallback(() => {
-    if (!activeTab?.url || isSettingsTab(activeTab)) return;
+    if (!activeTab?.url || isInternalTab(activeTab)) return;
     const view = webviewRefs.current.get(activeTabId);
     if (view) view.reload();
     else updateTab(activeTabId, { reloadToken: activeTab.reloadToken + 1, loading: true, error: undefined });
@@ -1466,6 +1498,26 @@ export default function App() {
     setAddress(displayAddress(activeTab?.url || null));
     setAddressFocused(false);
   }, [activeTabId, activeTab?.url]);
+  // Update banner: the desktop updater reports a found/downloaded update.
+  // "Позже" only hides it for this launch — the check runs again next start.
+  useEffect(() => {
+    const bridge = window.neogara;
+    if (!bridge?.onUpdateAvailable) return;
+    return bridge.onUpdateAvailable((info) => {
+      setUpdateInfo(info);
+      setUpdateDismissed(false);
+    });
+  }, []);
+
+  const applyUpdate = useCallback(() => {
+    void window.neogara?.applyUpdate?.().catch(() => undefined);
+  }, []);
+
+  const deferUpdate = useCallback(() => {
+    setUpdateDismissed(true);
+    void window.neogara?.deferUpdate?.().catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     if (!window.neogara?.onDownload) return;
     const pending = downloadPendingRef.current;
@@ -1642,7 +1694,7 @@ export default function App() {
             {settings.showHomeButton && <IconButton label="Домашняя страница" onClick={openHome}><Home size={17} /></IconButton>}
             <IconButton label={`Назад (${shortcutLabel(settings.shortcuts.back)})`} onClick={goBack} disabled={!activeTab?.canGoBack && isDesktop()}><ArrowLeft size={18} /></IconButton>
             <IconButton label={`Вперёд (${shortcutLabel(settings.shortcuts.forward)})`} onClick={goForward} disabled={!activeTab?.canGoForward && isDesktop()}><ArrowRight size={18} /></IconButton>
-            <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url || isSettingsTab(activeTab)}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
+            <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url || isInternalTab(activeTab)}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
           </div>
           <form
             className={`address-bar ${addressFocused ? 'focused' : ''}`}
@@ -1685,6 +1737,7 @@ export default function App() {
             <IconButton label={`История (${shortcutLabel(settings.shortcuts.history)})`} onClick={() => setPanel(panel === 'history' ? null : 'history')} active={panel === 'history'}><History size={18} /></IconButton>
             <IconButton label="Закладки" onClick={() => setPanel(panel === 'bookmarks' ? null : 'bookmarks')} active={panel === 'bookmarks'}><BookmarkIcon size={18} /></IconButton>
             <IconButton label="Загрузки" onClick={() => setPanel(panel === 'downloads' ? null : 'downloads')} active={panel === 'downloads'}><Download size={18} /></IconButton>
+            <IconButton label="Расширения" onClick={openExtensions} active={isExtensionsTab(activeTab)}><Puzzle size={18} /></IconButton>
             <IconButton label={`Настройки (${shortcutLabel(settings.shortcuts.settings)})`} onClick={openSettings} active={isSettingsTab(activeTab)}><SettingsIcon size={18} /></IconButton>
           </div>
         </div>
@@ -1696,9 +1749,37 @@ export default function App() {
         )}
       </header>
 
+      {updateInfo && !updateDismissed && (
+        <div className="update-banner" role="status">
+          <Download size={16} />
+          <span className="update-banner-text">
+            Доступно обновление Neogara{updateInfo.version ? ` ${updateInfo.version}` : ''}
+            {updateInfo.downloaded
+              ? ' — оно уже скачано и применится при перезапуске'
+              : updateInfo.canApplyNow
+                ? ''
+                : ' — сейчас скачивается в фоне'}
+          </span>
+          <button
+            type="button"
+            className="primary-button"
+            disabled={!updateInfo.canApplyNow}
+            onClick={applyUpdate}
+          >
+            {updateInfo.downloaded ? 'Перезапустить и обновить' : 'Обновить'}
+          </button>
+          <button type="button" className="secondary-button" onClick={deferUpdate}>
+            Позже
+          </button>
+          <button type="button" className="icon-button subtle" onClick={deferUpdate} aria-label="Отложить обновление до следующего запуска">
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       <div className="browser-content">
         {tabs.map((tab) => {
-          if (!tab.url || isSettingsTab(tab)) return null;
+          if (!tab.url || isInternalTab(tab)) return null;
           if (nativeKind === 'tauri') {
             return (
               <MemoizedTauriWebviewTab
@@ -1747,11 +1828,19 @@ export default function App() {
               onOpenDownloadsFolder={openDownloadsFolder}
               onOpenIncognito={openIncognitoTab}
               onOpenPermissions={openPermissions}
+              onOpenExtensions={openExtensions}
               currentUrl={null}
               desktop={isDesktop()}
               nativeKind={nativeKind}
               adBlockerSupported={nativeKind === 'electron'}
             />
+          </section>
+        )}
+
+        {activeTab && isExtensionsTab(activeTab) && (
+          <section className="settings-tab-page" aria-label="Расширения">
+            <button type="button" className="panel-close icon-button settings-tab-close" onClick={() => closeTab(activeTab.id)} aria-label="Закрыть расширения"><X size={18} /></button>
+            <ExtensionsPanel onOpenExternal={stableOpenNewTab} />
           </section>
         )}
 
@@ -1762,7 +1851,7 @@ export default function App() {
             <div className="error-card"><span className="error-icon"><XCircle size={28} /></span><span className="section-eyebrow">НЕ ПОЛУЧИЛОСЬ</span><h2>Страница не загрузилась</h2><p>{activeTab.error}</p><div className="error-actions"><button className="primary-button" onClick={reload}><RotateCw size={16} /> Попробовать снова</button><button className="secondary-button" onClick={() => activeTab.url && openExternal(activeTab.url)}><ExternalLink size={16} /> Открыть в системе</button></div></div>
           </div>
         )}
-        {!isDesktop() && activeTab?.url && !isSettingsTab(activeTab) && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
+        {!isDesktop() && activeTab?.url && !isInternalTab(activeTab) && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
       </div>
 
       {panel && panel !== 'settings' && (

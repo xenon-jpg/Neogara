@@ -3,6 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { startElectronAutoUpdate } = require('./updater.cjs');
+const { createExtensionManager } = require('./extensions.cjs');
 
 // The Electron blocker wrapper disables Chromium's security warnings as a
 // side effect. Keep the host setting unchanged; context isolation stays on.
@@ -33,6 +34,7 @@ const contextMenuRegistered = new WeakSet();
 const pictureInPictureTemplate = fs.readFileSync(path.join(__dirname, '../scripts/video-pip.js'), 'utf8');
 let permissionRendererReady = false;
 let autoUpdateController;
+let extensionManager;
 const activeDownloads = new Map();
 const pendingPermissions = new Map();
 
@@ -571,9 +573,27 @@ app.whenReady().then(() => {
   configurePermissionHandlers(browserSession);
   configurePermissionHandlers(incognitoSession, true);
 
+  // Chrome extensions run only in persistent sessions (in-memory incognito
+  // sessions cannot load them). Enabled extensions are reloaded on every boot.
+  extensionManager = createExtensionManager({
+    extensionsDir: path.join(app.getPath('userData'), 'extensions'),
+    sessions: [session.defaultSession, browserSession],
+    logger: console,
+  });
+  void extensionManager.loadEnabledOnStartup().catch((error) => {
+    console.warn('Neogara: could not load stored extensions', error);
+  });
+
   void initializeAdBlocker();
   createWindow();
-  startElectronAutoUpdate({ app }).then((controller) => {
+  startElectronAutoUpdate({
+    app,
+    onState: (info) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send('update:state', info);
+      }
+    },
+  }).then((controller) => {
     autoUpdateController = controller;
   }).catch(() => {
     console.warn('Neogara updater could not start');
@@ -664,6 +684,33 @@ ipcMain.handle('permissions:respond', (event, id, allowed) => {
 });
 
 ipcMain.handle('incognito:clear', () => clearIncognitoData());
+
+// The renderer banner calls these: restart into the downloaded update now, or
+// snooze the banner until the next launch (the update still applies on quit).
+ipcMain.handle('update:apply', () => Boolean(autoUpdateController?.applyUpdate?.()));
+ipcMain.handle('update:defer', () => true);
+
+ipcMain.handle('extensions:list', async () => (extensionManager ? extensionManager.list() : []));
+
+ipcMain.handle('extensions:install', async (_event, input) => {
+  if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
+  if (typeof input !== 'string' || !input.trim()) return { ok: false, error: 'Вставьте ссылку из Chrome Web Store или ID расширения' };
+  return extensionManager.install(input);
+});
+
+ipcMain.handle('extensions:set-enabled', async (_event, payload) => {
+  if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
+  if (!payload || typeof payload.id !== 'string' || typeof payload.enabled !== 'boolean') {
+    return { ok: false, error: 'Некорректный запрос' };
+  }
+  return extensionManager.setEnabled(payload.id, payload.enabled);
+});
+
+ipcMain.handle('extensions:remove', async (_event, id) => {
+  if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
+  if (typeof id !== 'string') return { ok: false, error: 'Некорректный ID расширения' };
+  return extensionManager.remove(id);
+});
 
 ipcMain.handle('downloads:control', (_event, id, action) => {
   if (typeof id !== 'string' || !['pause', 'resume', 'cancel'].includes(action)) return false;

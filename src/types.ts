@@ -34,13 +34,36 @@ export interface Tab {
   groupId?: string;
   readingMode?: boolean;
   /** Internal Neogara page rendered by the embedder, not by a webview. */
-  internalPage?: 'settings';
+  internalPage?: 'settings' | 'extensions';
   favicon?: string;
   loading: boolean;
   error?: string;
   canGoBack: boolean;
   canGoForward: boolean;
   reloadToken: number;
+}
+
+export interface InstalledExtension {
+  id: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  loaded: boolean;
+}
+
+export interface ExtensionActionResult {
+  ok: boolean;
+  error?: string;
+  extension?: InstalledExtension;
+}
+
+/** An app update found by the desktop updater (Electron or Tauri). */
+export interface UpdateInfo {
+  version: string;
+  /** True once the Electron build finished downloading in the background. */
+  downloaded: boolean;
+  /** False while an Electron download is still running. */
+  canApplyNow: boolean;
 }
 
 export interface HistoryEntry {

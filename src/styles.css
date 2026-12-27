@@ -539,3 +539,24 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; bac
   .bookmark-row { flex-wrap: wrap; }
   .bookmark-folder-select { margin-left: 41px; }
 }
+
+.extensions-page { width: min(760px, 100%); margin: 0 auto; padding: 24px 24px 40px; }
+.extensions-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-size: 20px; font-weight: 700; }
+.extensions-head p { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.extensions-add { display: flex; gap: 8px; margin: 20px 0 6px; }
+.extensions-add input { min-width: 0; flex: 1; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--field); color: var(--text); font-size: 11px; }
+.extensions-add input:focus { border-color: var(--accent); outline: none; }
+.extensions-error { margin: 10px 0 0; color: var(--danger); font-size: 11px; }
+.extensions-empty { margin-top: 18px; }
+.extensions-list { margin: 14px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--border-soft); }
+.extensions-list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 2px; border-bottom: 1px solid var(--border-soft); }
+.extensions-item-info { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.extensions-item-info strong { color: var(--text); font-size: 12px; font-weight: 600; }
+.extensions-item-info span { color: var(--muted); font-size: 10px; }
+.extensions-item-info .extensions-id { font-family: ui-monospace, monospace; font-size: 9px; overflow-wrap: anywhere; }
+.extensions-item-actions { display: flex; flex: none; align-items: center; gap: 6px; }
+.extensions-note { margin-top: 18px; }
+
+.update-banner { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border-soft); background: var(--accent-soft, var(--field)); color: var(--text); font-size: 12px; }
+.update-banner svg { flex: none; color: var(--accent); }
+.update-banner-text { flex: 1; min-width: 0; }

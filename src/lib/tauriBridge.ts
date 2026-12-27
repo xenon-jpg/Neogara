@@ -10,13 +10,14 @@ import type {
   NeogaraZoomWheelEvent,
   NeogaraViewId,
   PictureInPictureResult,
+  UpdateInfo,
 } from '../types';
 
 type TauriWindow = Window & {
   __TAURI_INTERNALS__?: unknown;
 };
 
-type NativeEventName = 'tab' | 'openWindow' | 'download' | 'zoomWheel' | 'pictureInPicture';
+type NativeEventName = 'tab' | 'openWindow' | 'download' | 'zoomWheel' | 'pictureInPicture' | 'update';
 type Subscriber = (payload: any) => void;
 
 /** Tauri exposes its internals before the React application is loaded. */
@@ -47,6 +48,7 @@ export function createTauriBridge(): NonNullable<Window['neogara']> {
         listen<NeogaraDownloadEvent>('neogara:download', (event) => emitToSubscribers('download', event.payload)),
         listen<NeogaraZoomWheelEvent>('neogara:zoom-wheel', (event) => emitToSubscribers('zoomWheel', event.payload)),
         listen<NeogaraPictureInPictureEvent>('neogara:pip-state', (event) => emitToSubscribers('pictureInPicture', event.payload)),
+        listen<UpdateInfo>('neogara:update-available', (event) => emitToSubscribers('update', event.payload)),
       ]).then(() => undefined);
     }
     return listenersPromise;
@@ -133,6 +135,12 @@ export function createTauriBridge(): NonNullable<Window['neogara']> {
     onDownload: (callback) => subscribe<NeogaraDownloadEvent>('download', callback),
     onZoomWheel: (callback) => subscribe<NeogaraZoomWheelEvent>('zoomWheel', callback),
     onPictureInPicture: (callback) => subscribe<NeogaraPictureInPictureEvent>('pictureInPicture', callback),
+    onUpdateAvailable: (callback) => subscribe<UpdateInfo>('update', callback),
+    // The Rust updater waits briefly for this decision after emitting the
+    // event; accepting starts the download/install, deferring stops the
+    // check loop until the next launch.
+    applyUpdate: () => invoke<boolean>('update_decision', { accept: true }),
+    deferUpdate: () => invoke<boolean>('update_decision', { accept: false }),
     // Tauri's high-level permission hook is synchronous. It can honour saved
     // allow/deny choices but cannot await a React confirmation dialog, so the
     // Electron-only asynchronous permission bridge is deliberately omitted.

@@ -18,6 +18,7 @@ import {
   Pause,
   Play,
   Plus,
+  Puzzle,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -485,6 +486,7 @@ interface SettingsPanelProps {
   onOpenDownloadsFolder: () => void;
   onOpenIncognito: () => void;
   onOpenPermissions: () => void;
+  onOpenExtensions?: () => void;
   currentUrl?: string | null;
   desktop: boolean;
   nativeKind?: 'electron' | 'tauri' | null;
@@ -505,6 +507,7 @@ function SettingsPanelInner({
   onOpenDownloadsFolder,
   onOpenIncognito,
   onOpenPermissions,
+  onOpenExtensions,
   currentUrl,
   desktop,
   nativeKind,
@@ -574,7 +577,7 @@ function SettingsPanelInner({
             {(!desktop || !networkBlockingSupported) && <p className="settings-note">{networkBlockingSupported ? 'Исключения применяются в desktop-версии.' : 'Исключения Ghostery доступны только в Electron.'}</p>}
           </SettingsGroup>
           <SettingsGroup title="История и разрешения" description="Настройки истории посещений и разрешений для сайтов">
-            <div className="settings-actions"><button type="button" className="secondary-button" onClick={onOpenPermissions}><ShieldCheck size={15} /> Разрешения сайтов</button><button type="button" className="secondary-button" onClick={onClearHistory}><Trash2 size={15} /> Очистить историю</button></div>
+            <div className="settings-actions"><button type="button" className="secondary-button" onClick={onOpenPermissions}><ShieldCheck size={15} /> Разрешения сайтов</button>{onOpenExtensions && <button type="button" className="secondary-button" onClick={onOpenExtensions}><Puzzle size={15} /> Расширения</button>}<button type="button" className="secondary-button" onClick={onClearHistory}><Trash2 size={15} /> Очистить историю</button></div>
           </SettingsGroup>
         </>}
 
