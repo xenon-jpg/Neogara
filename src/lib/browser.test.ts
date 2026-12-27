@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayUrl, formatBytes, isWebUrl, resolveAddress } from './browser';
+import { displayAddress, displayUrl, formatBytes, isWebUrl, resolveAddress } from './browser';
 
 describe('resolveAddress', () => {
   it('keeps complete web URLs', () => {
@@ -28,6 +28,20 @@ describe('resolveAddress', () => {
     expect(resolveAddress('   ')).toBeNull();
     expect(resolveAddress('file:///etc/passwd')).toBeNull();
     expect(resolveAddress('javascript:alert(1)')).toBeNull();
+  });
+});
+
+describe('displayAddress', () => {
+  it('shows the original query instead of a Brave search redirect', () => {
+    const query = 'как работает rust';
+    const searchUrl = resolveAddress(query)!;
+    expect(displayAddress(searchUrl)).toBe(query);
+    expect(displayAddress(`${searchUrl}&conversation=09f8202db941c9c8a8589ae199726c3faf43`)).toBe(query);
+  });
+
+  it('decodes search parameters without changing ordinary URLs', () => {
+    expect(displayAddress('https://www.google.com/search?q=neogara+test')).toBe('neogara test');
+    expect(displayAddress('https://example.com/?q=neogara')).toBe('https://example.com/?q=neogara');
   });
 });
 
