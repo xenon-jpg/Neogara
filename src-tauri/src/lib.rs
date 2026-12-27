@@ -203,6 +203,7 @@ pub fn run() {
             toggle_browser_picture_in_picture,
             clear_browsing_data,
             clear_incognito,
+            updater::update_decision,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Neogara");

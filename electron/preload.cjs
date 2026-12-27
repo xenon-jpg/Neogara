@@ -27,6 +27,17 @@ contextBridge.exposeInMainWorld('neogara', {
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
   saveTextFile: (filename, content) => ipcRenderer.invoke('shell:save-text', { filename, content }),
   clearIncognito: () => ipcRenderer.invoke('incognito:clear'),
+  listExtensions: () => ipcRenderer.invoke('extensions:list'),
+  installExtension: (input) => ipcRenderer.invoke('extensions:install', input),
+  setExtensionEnabled: (id, enabled) => ipcRenderer.invoke('extensions:set-enabled', { id, enabled }),
+  removeExtension: (id) => ipcRenderer.invoke('extensions:remove', id),
+  onUpdateAvailable: (callback) => {
+    const listener = (_event, info) => callback(info);
+    ipcRenderer.on('update:state', listener);
+    return () => ipcRenderer.removeListener('update:state', listener);
+  },
+  applyUpdate: () => ipcRenderer.invoke('update:apply'),
+  deferUpdate: () => ipcRenderer.invoke('update:defer'),
   onOpenWindow: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('webview:open-window', listener);

@@ -12,6 +12,9 @@ import type {
   ReaderContent,
   SitePermissionKey,
   SitePermissionMap,
+  ExtensionActionResult,
+  InstalledExtension,
+  UpdateInfo,
 } from './types';
 
 export interface NeogaraBridge {
@@ -51,6 +54,13 @@ export interface NeogaraBridge {
   toggleFullscreen?: () => Promise<void>;
   saveTextFile: (filename: string, content: string) => Promise<boolean>;
   clearIncognito?: () => Promise<void>;
+  listExtensions?: () => Promise<InstalledExtension[]>;
+  installExtension?: (input: string) => Promise<ExtensionActionResult>;
+  setExtensionEnabled?: (id: string, enabled: boolean) => Promise<ExtensionActionResult>;
+  removeExtension?: (id: string) => Promise<ExtensionActionResult>;
+  onUpdateAvailable?: (callback: (info: UpdateInfo) => void) => () => void;
+  applyUpdate?: () => Promise<boolean>;
+  deferUpdate?: () => Promise<boolean>;
   onTabEvent?: (callback: (event: NeogaraTabEvent) => void) => () => void;
   onOpenWindow?: (callback: (event: NeogaraOpenWindowEvent) => void) => () => void;
   onDownload?: (callback: (event: NeogaraDownloadEvent) => void) => () => void;
