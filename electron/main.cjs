@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, shell, webContents, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, webContents, dialog, Menu, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
@@ -29,6 +29,7 @@ let defaultSitePermissions = {};
 let downloadFolder = '';
 let pageZoom = 1;
 const registeredWebviews = new Set();
+const contextMenuRegistered = new WeakSet();
 const pictureInPictureTemplate = fs.readFileSync(path.join(__dirname, '../scripts/video-pip.js'), 'utf8');
 let permissionRendererReady = false;
 let autoUpdateController;
@@ -682,6 +683,195 @@ ipcMain.handle('downloads:control', (_event, id, action) => {
   return true;
 });
 
+function normalizedWebUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function sendOpenWindow(contentsId, value, forceNewTab = false) {
+  if (!registeredWebviews.has(contentsId) || !mainWindow || mainWindow.isDestroyed()) return false;
+  const url = normalizedWebUrl(value);
+  if (!url) return false;
+  mainWindow.webContents.send('webview:open-window', {
+    webContentsId: contentsId,
+    url,
+    ...(forceNewTab ? { forceNewTab: true } : {}),
+  });
+  return true;
+}
+
+function sendPipState(contentsId, active, error) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('neogara:pip-state', {
+    webContentsId: contentsId,
+    active,
+    ...(error ? { error } : {}),
+  });
+}
+
+async function togglePip(target, request = null) {
+  // The optional lexical parameter lets a context-menu action select the exact
+  // video without changing the page or adding a global marker. With no request
+  // the helper retains its normal playing/largest-video selection.
+  const script = `((neogaraPipTarget) => (${pictureInPictureTemplate}))(${request ? JSON.stringify(request) : 'null'})`;
+  const result = await target.executeJavaScript(script, true);
+  if (!result || typeof result.ok !== 'boolean' || typeof result.active !== 'boolean') {
+    throw new Error('Не удалось получить результат picture-in-picture');
+  }
+  if (!result.ok) throw new Error(result.error || 'Не удалось изменить picture-in-picture');
+  return { active: result.active };
+}
+
+async function runContextPip(contents, frame, details) {
+  if (contents.isDestroyed() || !registeredWebviews.has(contents.id)) return;
+  try {
+    if (!frameIsUsable(frame) || typeof frame.executeJavaScript !== 'function') {
+      throw new Error('Frame с видео больше недоступен');
+    }
+    const request = {
+      source: typeof details.srcURL === 'string' ? details.srcURL : '',
+      x: Number.isFinite(details.x) ? details.x : null,
+      y: Number.isFinite(details.y) ? details.y : null,
+    };
+    const hasTarget = Boolean(request.source || (request.x !== null && request.y !== null));
+    const result = await togglePip(frame, hasTarget ? request : null);
+    sendPipState(contents.id, result.active);
+  } catch (error) {
+    sendPipState(contents.id, false, error instanceof Error ? error.message : 'Не удалось изменить picture-in-picture');
+  }
+}
+
+function frameIsUsable(frame) {
+  return Boolean(frame && (typeof frame.isDestroyed !== 'function' || !frame.isDestroyed()));
+}
+
+function runFrameVideoAction(contents, details, action) {
+  const frame = details.frame;
+  if (!frameIsUsable(frame) || typeof frame.executeJavaScript !== 'function') return;
+  const source = typeof details.srcURL === 'string' ? details.srcURL : '';
+  const x = Number.isFinite(details.x) ? details.x : -1;
+  const y = Number.isFinite(details.y) ? details.y : -1;
+  // Run in the frame which owned the context-menu event. This is important for
+  // videos in iframes and avoids guessing a video from the top-level document.
+  const script = `(() => {
+    const source = ${JSON.stringify(source)};
+    const x = ${JSON.stringify(x)};
+    const y = ${JSON.stringify(y)};
+    const action = ${JSON.stringify(action)};
+    const videos = [];
+    const visited = new Set();
+    const scan = (root) => {
+      if (!root || visited.has(root)) return;
+      visited.add(root);
+      for (const video of root.querySelectorAll('video')) videos.push(video);
+      for (const element of root.querySelectorAll('*')) {
+        if (element.shadowRoot) scan(element.shadowRoot);
+      }
+    };
+    scan(document);
+    const matches = (video) => !source || video.currentSrc === source || video.src === source;
+    const atPoint = (video) => {
+      const rect = video.getBoundingClientRect();
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    };
+    const video = videos.find((candidate) => atPoint(candidate) && matches(candidate))
+      || (!source ? videos.find(atPoint) : null)
+      || videos.find(matches);
+    if (!video) return false;
+    if (action === 'loop') video.loop = !video.loop;
+    if (action === 'controls') video.controls = true;
+    return true;
+  })()`;
+  void frame.executeJavaScript(script, true).catch(() => {
+    // The frame may have navigated between the context-menu event and click.
+  });
+}
+
+function showGuestContextMenu(contents, params) {
+  if (!mainWindow || mainWindow.isDestroyed() || contents.isDestroyed() || !registeredWebviews.has(contents.id)) return false;
+  const details = params || {};
+  const linkUrl = normalizedWebUrl(details.linkURL);
+  const mediaUrl = normalizedWebUrl(details.srcURL);
+  const copyMediaUrl = typeof details.srcURL === 'string' && details.srcURL ? details.srcURL : null;
+  const isVideo = details.mediaType === 'video';
+  const frame = details.frame;
+  const canFrame = frameIsUsable(frame);
+  const canEvaluate = canFrame && typeof frame.executeJavaScript === 'function';
+  const mediaFlags = details.mediaFlags || {};
+  const template = [];
+
+  if (isVideo) {
+    template.push(
+      {
+        label: 'Loop',
+        type: 'checkbox',
+        checked: Boolean(mediaFlags.isLooping),
+        enabled: canEvaluate && mediaFlags.canLoop !== false,
+        click: () => runFrameVideoAction(contents, details, 'loop'),
+      },
+      {
+        label: 'Show all controls',
+        enabled: canEvaluate && mediaFlags.canToggleControls !== false,
+        click: () => runFrameVideoAction(contents, details, 'controls'),
+      },
+      { type: 'separator' },
+      { label: 'Open video in new tab', enabled: Boolean(mediaUrl), click: () => sendOpenWindow(contents.id, mediaUrl, true) },
+      {
+        label: 'Save video frame as…',
+        enabled: canFrame && typeof frame.saveVideoFrameAs === 'function',
+        click: () => frame.saveVideoFrameAs(details.x, details.y),
+      },
+      {
+        label: 'Save video…',
+        enabled: Boolean(mediaUrl) && mediaFlags.canSave !== false,
+        click: () => {
+          const target = canFrame && typeof frame.downloadURL === 'function' ? frame : contents;
+          target.downloadURL(mediaUrl);
+        },
+      },
+      {
+        label: 'Copy video frame',
+        enabled: canFrame && typeof frame.copyVideoFrameAt === 'function',
+        click: () => frame.copyVideoFrameAt(details.x, details.y),
+      },
+      { label: 'Copy video address', enabled: Boolean(copyMediaUrl), click: () => clipboard.writeText(copyMediaUrl) },
+      {
+        label: 'Picture in picture',
+        enabled: canEvaluate && mediaFlags.canShowPictureInPicture !== false,
+        click: () => { void runContextPip(contents, frame, details); },
+      },
+      // Casting needs a platform-specific receiver integration; do not pretend
+      // that opening another webview is Cast.
+      { label: 'Cast…', enabled: false },
+    );
+  } else if (linkUrl) {
+    template.push(
+      { label: 'Open link in new tab', click: () => sendOpenWindow(contents.id, linkUrl, true) },
+      { label: 'Copy link address', click: () => clipboard.writeText(linkUrl) },
+    );
+  }
+  if (!template.length) return false;
+  const inspectTarget = canFrame && typeof frame.inspectElement === 'function' ? frame : contents;
+  if (typeof inspectTarget.inspectElement === 'function' && Number.isFinite(details.x) && Number.isFinite(details.y)) {
+    template.push({ type: 'separator' }, { label: 'Inspect', click: () => inspectTarget.inspectElement(details.x, details.y) });
+  }
+  Menu.buildFromTemplate(template).popup({ window: mainWindow });
+  return true;
+}
+
+function registerGuestInteractions(contents) {
+  if (contextMenuRegistered.has(contents)) return;
+  contextMenuRegistered.add(contents);
+  contents.on('context-menu', (event, params) => {
+    if (showGuestContextMenu(contents, params)) event.preventDefault();
+  });
+}
+
 ipcMain.handle('webview:reader', async (_event, webContentsId) => {
   const contents = webContents.fromId(webContentsId);
   if (!contents || contents.isDestroyed()) throw new Error('Вкладка уже закрыта');
@@ -701,27 +891,66 @@ ipcMain.handle('webview:picture-in-picture', async (event, webContentsId) => {
   }
   const contents = webContents.fromId(webContentsId);
   if (!contents || contents.isDestroyed()) throw new Error('Вкладка уже закрыта');
-  const result = await contents.executeJavaScript(`(${pictureInPictureTemplate})`, true);
-  if (!result || typeof result.ok !== 'boolean' || typeof result.active !== 'boolean') {
-    throw new Error('Не удалось получить результат picture-in-picture');
-  }
-  if (!result.ok) throw new Error(result.error || 'Не удалось изменить picture-in-picture');
-  return { active: result.active };
+  return togglePip(contents);
 });
+
+function isMainRenderer(event) {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+}
+
+function isRegisteredGuestSender(event) {
+  if (!event.sender || (typeof event.sender.isDestroyed === 'function' && event.sender.isDestroyed())) return false;
+  return registeredWebviews.has(event.sender.id)
+    && typeof event.sender.getType === 'function'
+    && event.sender.getType() === 'webview';
+}
+
+function isFocusedGuestSender(event) {
+  if (!isRegisteredGuestSender(event)) return false;
+  // A registered but background webview must not be able to toggle the main
+  // window by synthesizing an IPC message. Real keyboard input is focused in
+  // exactly one guest WebContents. Prefer the sender's own focus state because
+  // some Electron versions report the embedder from the static lookup.
+  if (typeof event.sender.isFocused === 'function' && event.sender.isFocused()) return true;
+  return typeof webContents.getFocusedWebContents === 'function'
+    && webContents.getFocusedWebContents() === event.sender;
+}
+
+function toggleMainWindowFullscreen() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.setFullScreen(!mainWindow.isFullScreen());
+}
 
 ipcMain.on('neogara:pip-state', (event, payload) => {
   const contentsId = event.sender.id;
   // Guest preloads can send state events, but only registered webview guests
   // may update Neogara's toolbar. Never forward events from the embedder.
-  if (!registeredWebviews.has(contentsId) || !payload || typeof payload.active !== 'boolean') return;
+  if (!isRegisteredGuestSender(event) || !payload || typeof payload.active !== 'boolean') return;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send('neogara:pip-state', { webContentsId: contentsId, active: payload.active });
 });
 
+ipcMain.on('neogara:zoom-wheel', (event, payload) => {
+  if (!isRegisteredGuestSender(event) || !payload || !Number.isFinite(payload.deltaY)) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('neogara:zoom-wheel', { webContentsId: event.sender.id, deltaY: payload.deltaY });
+});
+
+ipcMain.on('neogara:open-link', (event, payload) => {
+  if (!isRegisteredGuestSender(event) || !payload) return;
+  sendOpenWindow(event.sender.id, payload.url, true);
+});
+
+ipcMain.on('neogara:fullscreen', (event) => {
+  if (isFocusedGuestSender(event)) toggleMainWindowFullscreen();
+});
+
 ipcMain.handle('webview:register', (event, webContentsId) => {
+  if (!isMainRenderer(event)) return;
   const contents = webContents.fromId(webContentsId);
   if (!contents || contents.isDestroyed()) return;
   registeredWebviews.add(webContentsId);
+  registerGuestInteractions(contents);
   contents.setZoomMode('isolated');
   contents.setZoomFactor(pageZoom);
   contents.once('destroyed', () => {
@@ -734,16 +963,7 @@ ipcMain.handle('webview:register', (event, webContentsId) => {
   // A webview guest has its own webContents. Intercept window.open there and
   // ask the embedder to create a Neogara tab instead of a separate OS window.
   contents.setWindowOpenHandler(({ url }) => {
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        if (!event.sender.isDestroyed()) {
-          event.sender.send('webview:open-window', { webContentsId, url: parsed.toString() });
-        }
-      }
-    } catch {
-      // Invalid and non-web URLs are denied by returning the handler response.
-    }
+    sendOpenWindow(webContentsId, url);
     return { action: 'deny' };
   });
 });
@@ -753,6 +973,9 @@ ipcMain.handle('window:maximize', () => {
   if (!mainWindow) return;
   if (mainWindow.isMaximized()) mainWindow.unmaximize();
   else mainWindow.maximize();
+});
+ipcMain.handle('window:toggle-fullscreen', (event) => {
+  if (isMainRenderer(event)) toggleMainWindowFullscreen();
 });
 ipcMain.handle('window:close', () => mainWindow?.close());
 

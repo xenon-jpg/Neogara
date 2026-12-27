@@ -5,15 +5,18 @@ import type {
   NativeWebviewRequest,
   NeogaraDownloadEvent,
   NeogaraOpenWindowEvent,
+  NeogaraPictureInPictureEvent,
   NeogaraTabEvent,
+  NeogaraZoomWheelEvent,
   NeogaraViewId,
+  PictureInPictureResult,
 } from '../types';
 
 type TauriWindow = Window & {
   __TAURI_INTERNALS__?: unknown;
 };
 
-type NativeEventName = 'tab' | 'openWindow' | 'download';
+type NativeEventName = 'tab' | 'openWindow' | 'download' | 'zoomWheel' | 'pictureInPicture';
 type Subscriber = (payload: any) => void;
 
 /** Tauri exposes its internals before the React application is loaded. */
@@ -42,6 +45,8 @@ export function createTauriBridge(): NonNullable<Window['neogara']> {
         listen<NeogaraTabEvent>('neogara:tab-event', (event) => emitToSubscribers('tab', event.payload)),
         listen<NeogaraOpenWindowEvent>('neogara:open-window', (event) => emitToSubscribers('openWindow', event.payload)),
         listen<NeogaraDownloadEvent>('neogara:download', (event) => emitToSubscribers('download', event.payload)),
+        listen<NeogaraZoomWheelEvent>('neogara:zoom-wheel', (event) => emitToSubscribers('zoomWheel', event.payload)),
+        listen<NeogaraPictureInPictureEvent>('neogara:pip-state', (event) => emitToSubscribers('pictureInPicture', event.payload)),
       ]).then(() => undefined);
     }
     return listenersPromise;
@@ -91,6 +96,7 @@ export function createTauriBridge(): NonNullable<Window['neogara']> {
     minimize: () => invoke<void>('minimize_window'),
     maximize: () => invoke<void>('maximize_window'),
     close: () => invoke<void>('close_window'),
+    toggleFullscreen: () => invoke<void>('toggle_fullscreen_window'),
     openExternal: (url) => invoke<void>('open_external', { url }),
     openDownloadsFolder: () => invoke<void>('open_downloads_folder'),
     saveTextFile: (filename, content) => invoke<boolean>('save_text_file', { filename, content }),
@@ -118,9 +124,15 @@ export function createTauriBridge(): NonNullable<Window['neogara']> {
       if (typeof id !== 'string') return Promise.reject(new Error('Tauri reader mode requires a native webview label'));
       return invoke('reader_content', { label: id });
     },
+    togglePictureInPicture: (id) => {
+      if (typeof id !== 'string') return Promise.reject(new Error('Tauri picture-in-picture requires a native webview label'));
+      return invoke<PictureInPictureResult>('toggle_browser_picture_in_picture', { label: id });
+    },
     onTabEvent: (callback) => subscribe<NeogaraTabEvent>('tab', callback),
     onOpenWindow: (callback) => subscribe<NeogaraOpenWindowEvent>('openWindow', callback),
     onDownload: (callback) => subscribe<NeogaraDownloadEvent>('download', callback),
+    onZoomWheel: (callback) => subscribe<NeogaraZoomWheelEvent>('zoomWheel', callback),
+    onPictureInPicture: (callback) => subscribe<NeogaraPictureInPictureEvent>('pictureInPicture', callback),
     // Tauri's high-level permission hook is synchronous. It can honour saved
     // allow/deny choices but cannot await a React confirmation dialog, so the
     // Electron-only asynchronous permission bridge is deliberately omitted.

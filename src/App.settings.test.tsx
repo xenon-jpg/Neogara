@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import App from './App';
+import App, { loadTabs } from './App';
 import { createDefaultSettings } from './lib/settings';
 import type { Tab } from './types';
 
@@ -183,5 +183,61 @@ describe('App settings persistence and effects', () => {
     render(<App />);
     fireEvent.keyDown(window, { key: 't', ctrlKey: true });
     await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2));
+  });
+
+  it('opens settings as a full internal tab instead of a modal', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));
+    await waitFor(() => expect(document.querySelector('.settings-tab-page')).not.toBeNull());
+    expect(document.querySelector('.modal-scrim')).toBeNull();
+    expect((screen.getByRole('textbox', { name: 'Адресная строка' }) as HTMLInputElement).value).toBe('neogara:');
+    expect(screen.getAllByRole('tab')).toHaveLength(2);
+
+    fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2));
+  });
+
+  it('leaves the internal settings tab when Home is blank', async () => {
+    localStorage.setItem('neogara.settings', JSON.stringify({ showHomeButton: true, homePageUrl: '' }));
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));
+    await waitFor(() => expect(document.querySelector('.settings-tab-page')).not.toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Домашняя страница' }));
+    await waitFor(() => expect(document.querySelector('.settings-tab-page')).toBeNull());
+    expect((screen.getByRole('textbox', { name: 'Адресная строка' }) as HTMLInputElement).value).toBe('');
+  });
+
+  it('canonicalizes and migrates restored settings aliases', () => {
+    const tab: Tab = {
+      id: 'old-settings-tab',
+      title: 'Старые настройки',
+      url: 'neogara://settings',
+      loading: true,
+      canGoBack: false,
+      canGoForward: false,
+      reloadToken: 0,
+    };
+    for (const alias of ['neogara:', 'neogara://', 'neogara://settings', 'neogara//settings', 'neogara:/settings', 'neogara/settings']) {
+      localStorage.setItem('neogara.tabs', JSON.stringify([{ ...tab, url: alias }]));
+      const [restored] = loadTabs();
+      expect(restored.url).toBe('neogara:');
+      expect(restored.internalPage).toBe('settings');
+      expect(restored.title).toBe('Настройки');
+      expect(restored.loading).toBe(false);
+    }
+  });
+
+  it('supports F11 and Ctrl+wheel page zoom', async () => {
+    const toggleFullscreen = vi.fn().mockResolvedValue(undefined);
+    window.neogara = { nativeWebviews: false, toggleFullscreen } as unknown as NonNullable<Window['neogara']>;
+    render(<App />);
+
+    fireEvent.keyDown(window, { key: 'F11' });
+    await waitFor(() => expect(toggleFullscreen).toHaveBeenCalledOnce());
+    fireEvent.wheel(window, { ctrlKey: true, deltaY: -120 });
+    await waitFor(() => expect(savedSettings().pageZoom).toBe(1.1));
+    fireEvent.wheel(window, { ctrlKey: true, deltaY: 120 });
+    await waitFor(() => expect(savedSettings().pageZoom).toBe(1));
   });
 });

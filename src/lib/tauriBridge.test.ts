@@ -32,8 +32,8 @@ describe('Tauri native bridge', () => {
     expect(window.neogara?.kind).toBe('tauri');
     expect(window.neogara?.nativeWebviews).toBe(true);
     expect(window.neogara?.setAdBlocker).toBeUndefined();
-    expect(window.neogara?.togglePictureInPicture).toBeUndefined();
-    expect(window.neogara?.onPictureInPicture).toBeUndefined();
+    expect(window.neogara?.togglePictureInPicture).toBeDefined();
+    expect(window.neogara?.onPictureInPicture).toBeDefined();
     expect(window.neogara?.clearIncognito).toBeDefined();
   });
 
@@ -61,6 +61,20 @@ describe('Tauri native bridge', () => {
     expect(invokeMock).toHaveBeenCalledWith('set_download_folder', { folder: '/tmp/files' });
     expect(invokeMock).toHaveBeenCalledWith('choose_download_folder');
     expect(invokeMock).toHaveBeenCalledWith('clear_browsing_data');
+  });
+
+  it('uses the native PiP command and forwards its state events', async () => {
+    invokeMock.mockResolvedValue({ active: true });
+    const bridge = createTauriBridge();
+    const onPip = vi.fn();
+    bridge.onPictureInPicture?.(onPip);
+
+    await bridge.togglePictureInPicture?.('tab-1');
+    expect(invokeMock).toHaveBeenCalledWith('toggle_browser_picture_in_picture', { label: 'tab-1' });
+    const registration = listenMock.mock.calls.find(([name]) => name === 'neogara:pip-state');
+    const payload = { webContentsId: 'tab-1', active: true };
+    registration?.[1]({ payload });
+    expect(onPip).toHaveBeenCalledWith(payload);
   });
 
   it('creates native child webviews and forwards Rust events', async () => {

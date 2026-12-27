@@ -48,6 +48,11 @@ import {
   resolveAddress,
 } from './lib/browser';
 import {
+  internalPageFromUrl,
+  isInternalPageUrl,
+  SETTINGS_PAGE_URL,
+} from './lib/internalPages';
+import {
   SITE_PERMISSION_KEYS,
   normalizeSitePermissions,
   permissionPromptLabel,
@@ -94,6 +99,10 @@ function isDesktop(): boolean {
   return nativeWebviewKind() !== null;
 }
 
+function isSettingsTab(tab: Tab | undefined): boolean {
+  return Boolean(tab && (tab.internalPage === 'settings' || internalPageFromUrl(tab.url) === 'settings'));
+}
+
 interface BrowserView {
   getURL: () => string;
   getTitle: () => string;
@@ -121,14 +130,17 @@ interface WebViewEvent extends Event {
 }
 
 export function createTab(url: string | null = null, incognito = false, options: { pinned?: boolean; groupId?: string } = {}): Tab {
+  const internalPage = internalPageFromUrl(url);
+  const pageUrl = internalPage ? SETTINGS_PAGE_URL : url;
   return {
     id: makeId(),
-    title: url ? hostname(url) : '',
-    url,
+    title: internalPage === 'settings' ? 'Настройки' : pageUrl ? hostname(pageUrl) : '',
+    url: pageUrl,
+    ...(internalPage ? { internalPage } : {}),
     ...(incognito ? { incognito: true } : {}),
     ...(options.pinned ? { pinned: true } : {}),
     ...(options.groupId ? { groupId: options.groupId } : {}),
-    loading: Boolean(url),
+    loading: Boolean(pageUrl && !internalPage),
     canGoBack: false,
     canGoForward: false,
     reloadToken: 0,
@@ -165,8 +177,23 @@ export function loadTabs(restore = true): Tab[] {
   const saved = readStorage<Tab[]>('neogara.tabs', []);
   if (!Array.isArray(saved) || saved.length === 0) return [createTab()];
   const restored = saved
-    .filter((tab) => tab && typeof tab.id === 'string' && !tab.incognito && (tab.url === null || isWebUrl(tab.url)))
-    .map((tab) => ({ ...createTab(tab.url), ...tab, title: tab.url ? tab.title : '', loading: Boolean(tab.url), error: undefined, reloadToken: 0, readingMode: false }));
+    .filter((tab) => tab && typeof tab.id === 'string' && !tab.incognito && (tab.url === null || isWebUrl(tab.url) || isInternalPageUrl(tab.url)))
+    .map((tab) => {
+      const internalPage = internalPageFromUrl(tab.url);
+      return {
+        ...createTab(tab.url),
+        ...tab,
+        // Keep the persisted alias only long enough to recognize it, then
+        // canonicalize the in-memory tab (and the next storage write).
+        url: internalPage ? SETTINGS_PAGE_URL : tab.url,
+        internalPage,
+        title: internalPage ? 'Настройки' : tab.url ? tab.title : '',
+        loading: Boolean(tab.url && !internalPage),
+        error: undefined,
+        reloadToken: 0,
+        readingMode: false,
+      };
+    });
   return restored.length ? restored : [createTab()];
 }
 
@@ -256,14 +283,14 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
       }
     };
 
-    const openWindow = (url: string) => {
+    const openWindow = (url: string, forceNewTab = false) => {
       if (!isWebUrl(url)) return;
-      if (handlers.current.openInNewTab) handlers.current.onNewTab(url, Boolean(tab.incognito));
+      if (forceNewTab || handlers.current.openInNewTab) handlers.current.onNewTab(url, Boolean(tab.incognito));
       else handlers.current.onNavigate(url);
     };
     const openWindowEvent = (event: NeogaraOpenWindowEvent) => {
       try {
-        if (event.webContentsId === element.getWebContentsId()) openWindow(event.url);
+        if (event.webContentsId === element.getWebContentsId()) openWindow(event.url, event.forceNewTab);
       } catch {
         // Ignore events from a guest that has already been destroyed.
       }
@@ -412,7 +439,7 @@ function TauriWebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, o
     });
     const removeOpenWindowListener = bridge.onOpenWindow?.((event) => {
       if (disposed || event.webContentsId !== tab.id || !isWebUrl(event.url)) return;
-      if (handlers.current.openInNewTab) handlers.current.onNewTab(event.url, Boolean(tab.incognito));
+      if (event.forceNewTab || handlers.current.openInNewTab) handlers.current.onNewTab(event.url, Boolean(tab.incognito));
       else handlers.current.onNavigate(event.url);
     });
 
@@ -568,12 +595,12 @@ export default function App() {
   const orderedTabs = orderTabs(tabs);
   const visibleTabs = groupFilter ? orderedTabs.filter((tab) => tab.groupId === groupFilter) : orderedTabs;
   const tabMenuTab = tabMenu ? tabs.find((tab) => tab.id === tabMenu.tabId) : undefined;
-  const isBookmarked = Boolean(activeTab?.url && bookmarks.some((bookmark) => bookmark.url === activeTab.url));
+  const isBookmarked = Boolean(activeTab?.url && isWebUrl(activeTab.url) && bookmarks.some((bookmark) => bookmark.url === activeTab.url));
   const nativeKind = nativeWebviewKind();
   // Native child webviews are separate OS widgets. Hide them whenever a React
   // overlay would otherwise be covered by the widget, not just by CSS z-index.
   const nativeOverlay = Boolean(
-    panel || tabSearchOpen || tabMenu || activeTab?.error || (activeTab?.readingMode && activeTab.url),
+    panel || tabSearchOpen || tabMenu || isSettingsTab(activeTab) || activeTab?.error || (activeTab?.readingMode && activeTab.url),
   );
 
   const notify = useCallback((message: string) => {
@@ -582,9 +609,38 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), 3200);
   }, []);
 
+  const changePageZoom = useCallback((direction: 1 | -1) => {
+    setSettings((current) => {
+      const next = Math.round(Math.min(3, Math.max(0.5, current.pageZoom + direction * 0.1)) * 100) / 100;
+      return next === current.pageZoom ? current : { ...current, pageZoom: next };
+    });
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (window.neogara?.toggleFullscreen) {
+        await window.neogara.toggleFullscreen();
+        return;
+      }
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (typeof document.documentElement.requestFullscreen === 'function') {
+        await document.documentElement.requestFullscreen();
+      } else {
+        notify('Полноэкранный режим недоступен в этом контексте');
+      }
+    } catch {
+      notify('Не удалось переключить полноэкранный режим');
+    }
+  }, [notify]);
+
   useEffect(() => {
-    if (nativeKind !== 'electron') return;
+    if (nativeKind !== 'electron' && nativeKind !== 'tauri') return;
     return window.neogara?.onPictureInPicture?.((event: NeogaraPictureInPictureEvent) => {
+      if (event.error) {
+        notify(event.error);
+        return;
+      }
       let tabId: string | null = null;
       for (const [id, view] of webviewRefs.current) {
         try {
@@ -601,10 +657,32 @@ export default function App() {
         ? (current.includes(tabId) ? current : [...current, tabId])
         : current.filter((item) => item !== tabId));
     });
-  }, [nativeKind]);
+  }, [nativeKind, notify]);
+
+  useEffect(() => {
+    if (!window.neogara?.onZoomWheel) return;
+    return window.neogara.onZoomWheel((event) => {
+      if (!event.deltaY) return;
+      const view = webviewRefs.current.get(activeTabId);
+      try {
+        if (view?.getWebContentsId() !== event.webContentsId) return;
+      } catch {
+        return;
+      }
+      changePageZoom(event.deltaY < 0 ? 1 : -1);
+    });
+  }, [activeTabId, changePageZoom]);
 
   const updateTab = useCallback((id: string, patch: Partial<Tab>) => {
-    setTabs((current) => current.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
+    setTabs((current) => current.map((tab) => {
+      if (tab.id !== id) return tab;
+      // A native guest can emit one last event while React is replacing its
+      // tab with the internal settings page. Such an event must not turn the
+      // settings tab back into a web tab. Explicit navigation patches (Home)
+      // include internalPage and are allowed through.
+      if (isSettingsTab(tab) && !Object.prototype.hasOwnProperty.call(patch, 'internalPage')) return tab;
+      return { ...tab, ...patch };
+    }));
   }, []);
 
   const registerWebview = useCallback((id: string, element: BrowserView | null) => {
@@ -615,11 +693,7 @@ export default function App() {
   const togglePictureInPicture = useCallback(async () => {
     const targetId = activeTabId;
     const bridge = window.neogara;
-    if (nativeKind === 'tauri') {
-      notify('Picture-in-picture пока не поддерживается в Tauri-версии');
-      return;
-    }
-    if (nativeKind !== 'electron' || !bridge?.togglePictureInPicture) {
+    if ((nativeKind !== 'electron' && nativeKind !== 'tauri') || !bridge?.togglePictureInPicture) {
       notify('Picture-in-picture доступно в desktop-версии');
       return;
     }
@@ -630,7 +704,9 @@ export default function App() {
     } catch {
       // The guest may have been destroyed while the toolbar was rendered.
     }
-    if (typeof contentsId !== 'number') {
+    if (contentsId === undefined
+      || (nativeKind === 'electron' && typeof contentsId !== 'number')
+      || (nativeKind === 'tauri' && typeof contentsId !== 'string')) {
       notify('Вкладка еще не готова для picture-in-picture');
       return;
     }
@@ -671,6 +747,19 @@ export default function App() {
     setReaderLoading(false);
     if (url) recordVisit(url, hostname(url), incognito);
   }, [activeTab?.incognito, groupFilter, recordVisit]);
+
+  const openSettings = useCallback(() => {
+    const existing = tabs.find((tab) => isSettingsTab(tab) && !tab.incognito);
+    if (existing) {
+      setActiveTabId(existing.id);
+      setPanel(null);
+      setTabSearchOpen(false);
+      setTabMenu(null);
+      setAddress(SETTINGS_PAGE_URL);
+      return;
+    }
+    openNewTab(SETTINGS_PAGE_URL, false);
+  }, [openNewTab, tabs]);
 
   const openIncognitoTab = useCallback(() => {
     if (!isDesktop()) {
@@ -743,11 +832,13 @@ export default function App() {
       if (value.trim()) notify('Не удалось распознать адрес. Попробуй другой формат.');
       return;
     }
+    const internalPage = internalPageFromUrl(resolved);
     setTabs((current) => current.map((tab) => tab.id === id ? {
       ...tab,
       url: resolved,
-      title: hostname(resolved),
-      loading: true,
+      internalPage,
+      title: internalPage === 'settings' ? 'Настройки' : hostname(resolved),
+      loading: Boolean(!internalPage),
       error: undefined,
       canGoBack: false,
       canGoForward: false,
@@ -806,7 +897,7 @@ export default function App() {
   }, [activeTabId]);
 
   const reload = useCallback(() => {
-    if (!activeTab?.url) return;
+    if (!activeTab?.url || isSettingsTab(activeTab)) return;
     const view = webviewRefs.current.get(activeTabId);
     if (view) view.reload();
     else updateTab(activeTabId, { reloadToken: activeTab.reloadToken + 1, loading: true, error: undefined });
@@ -815,7 +906,7 @@ export default function App() {
   const openHome = useCallback(() => {
     const configured = settings.homePageUrl.trim();
     if (!configured) {
-      updateTab(activeTabId, { url: null, title: '', loading: false, error: undefined, canGoBack: false, canGoForward: false, favicon: undefined, readingMode: false });
+      updateTab(activeTabId, { url: null, internalPage: undefined, title: '', loading: false, error: undefined, canGoBack: false, canGoForward: false, favicon: undefined, readingMode: false });
       setAddress('');
       setPanel(null);
       readerRequestRef.current += 1;
@@ -837,7 +928,7 @@ export default function App() {
       notify('В инкогнито закладки не сохраняются');
       return;
     }
-    if (!activeTab?.url) {
+    if (!activeTab?.url || !isWebUrl(activeTab.url)) {
       notify('Сначала открой страницу, которую хочешь сохранить');
       return;
     }
@@ -1190,6 +1281,11 @@ export default function App() {
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       if (target?.dataset?.shortcutCapture === 'true') return;
+      if (event.key.toLowerCase() === 'f11') {
+        event.preventDefault();
+        void toggleFullscreen();
+        return;
+      }
       const shortcuts = settings.shortcuts;
       for (const action of SHORTCUT_ACTIONS) {
         if (!matchesShortcut(event, action, shortcuts)) continue;
@@ -1205,7 +1301,7 @@ export default function App() {
           case 'closeTab': if (activeTabId) closeTab(activeTabId); break;
           case 'bookmark': toggleBookmark(); break;
           case 'history': setPanel('history'); break;
-          case 'settings': setPanel('settings'); break;
+          case 'settings': openSettings(); break;
           case 'tabSearch':
             setTabSearchOpen(true);
             setPanel(null);
@@ -1237,7 +1333,17 @@ export default function App() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTabId, closeTab, goBack, goForward, openIncognitoTab, openNewTab, reload, settings.shortcuts, tabs, toggleBookmark]);
+  }, [activeTabId, closeTab, goBack, goForward, openIncognitoTab, openNewTab, openSettings, reload, settings.shortcuts, tabs, toggleBookmark, toggleFullscreen]);
+
+  useEffect(() => {
+    const onWheel = (event: WheelEvent) => {
+      if ((!event.ctrlKey && !event.metaKey) || !event.deltaY) return;
+      event.preventDefault();
+      changePageZoom(event.deltaY < 0 ? 1 : -1);
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [changePageZoom]);
 
   return (
     <div className="browser-shell">
@@ -1290,7 +1396,7 @@ export default function App() {
             {settings.showHomeButton && <IconButton label="Домашняя страница" onClick={openHome}><Home size={17} /></IconButton>}
             <IconButton label={`Назад (${shortcutLabel(settings.shortcuts.back)})`} onClick={goBack} disabled={!activeTab?.canGoBack && isDesktop()}><ArrowLeft size={18} /></IconButton>
             <IconButton label={`Вперёд (${shortcutLabel(settings.shortcuts.forward)})`} onClick={goForward} disabled={!activeTab?.canGoForward && isDesktop()}><ArrowRight size={18} /></IconButton>
-            <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
+            <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url || isSettingsTab(activeTab)}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
           </div>
           <form
             className={`address-bar ${addressFocused ? 'focused' : ''}`}
@@ -1318,16 +1424,14 @@ export default function App() {
               disabled={activeTab?.incognito}
               className="bookmark-button"
             ><Star size={18} fill={isBookmarked ? 'currentColor' : 'none'} /></IconButton>
-            <IconButton label={activeTab?.readingMode ? 'Выйти из режима чтения' : 'Режим чтения'} onClick={toggleReader} active={activeTab?.readingMode} disabled={!activeTab?.url} className="reader-button"><BookOpen size={18} /></IconButton>
+            <IconButton label={activeTab?.readingMode ? 'Выйти из режима чтения' : 'Режим чтения'} onClick={toggleReader} active={activeTab?.readingMode} disabled={!activeTab?.url || !isWebUrl(activeTab.url)} className="reader-button"><BookOpen size={18} /></IconButton>
             <IconButton
-              label={nativeKind === 'tauri'
-                ? 'Picture-in-picture недоступен в Tauri-версии'
-                : activeTab && pipTabIds.includes(activeTab.id)
-                  ? 'Вернуть видео в вкладку'
-                  : 'Открыть видео в picture-in-picture'}
+              label={activeTab && pipTabIds.includes(activeTab.id)
+                ? 'Вернуть видео в вкладку'
+                : 'Открыть видео в picture-in-picture'}
               onClick={() => void togglePictureInPicture()}
               active={Boolean(activeTab && pipTabIds.includes(activeTab.id))}
-              disabled={!isDesktop() || !activeTab?.url}
+              disabled={!isDesktop() || !activeTab?.url || !isWebUrl(activeTab.url)}
               className="pip-button"
             ><PictureInPicture2 size={18} /></IconButton>
             <IconButton label="Разрешения сайтов" onClick={openPermissions} active={panel === 'permissions'} className="permissions-button"><ShieldCheck size={18} /></IconButton>
@@ -1335,11 +1439,11 @@ export default function App() {
             <IconButton label={`История (${shortcutLabel(settings.shortcuts.history)})`} onClick={() => setPanel(panel === 'history' ? null : 'history')} active={panel === 'history'}><History size={18} /></IconButton>
             <IconButton label="Закладки" onClick={() => setPanel(panel === 'bookmarks' ? null : 'bookmarks')} active={panel === 'bookmarks'}><BookmarkIcon size={18} /></IconButton>
             <IconButton label="Загрузки" onClick={() => setPanel(panel === 'downloads' ? null : 'downloads')} active={panel === 'downloads'}><Download size={18} /></IconButton>
-            <IconButton label={`Настройки (${shortcutLabel(settings.shortcuts.settings)})`} onClick={() => setPanel(panel === 'settings' ? null : 'settings')} active={panel === 'settings'}><SettingsIcon size={18} /></IconButton>
+            <IconButton label={`Настройки (${shortcutLabel(settings.shortcuts.settings)})`} onClick={openSettings} active={isSettingsTab(activeTab)}><SettingsIcon size={18} /></IconButton>
           </div>
         </div>
         <div className={`loading-line ${activeTab?.loading ? 'visible' : ''}`}><span /></div>
-        {settings.showBookmarksBar && activeTab?.url && (
+        {settings.showBookmarksBar && activeTab?.url && isWebUrl(activeTab.url) && (
           <div className="bookmarks-bar">
             {bookmarks.length ? bookmarks.slice(0, 8).map((bookmark) => <button key={bookmark.id} onClick={() => navigate(bookmark.url)}><BookmarkIcon size={12} /><span>{bookmark.title || hostname(bookmark.url)}</span></button>) : <span className="bookmarks-empty">Сохраняй важные страницы звёздочкой</span>}
           </div>
@@ -1348,7 +1452,7 @@ export default function App() {
 
       <div className="browser-content">
         {tabs.map((tab) => {
-          if (!tab.url) return null;
+          if (!tab.url || isSettingsTab(tab)) return null;
           if (nativeKind === 'tauri') {
             return (
               <TauriWebviewTab
@@ -1369,7 +1473,7 @@ export default function App() {
               <WebviewTab
                 key={tab.id}
                 tab={tab}
-                active={tab.id === activeTabId}
+                active={tab.id === activeTabId && !nativeOverlay}
                 register={registerWebview}
                 onUpdate={updateTab}
                 onVisit={recordVisit}
@@ -1379,8 +1483,31 @@ export default function App() {
               />
             );
           }
-          return <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId} onUpdate={updateTab} onVisit={recordVisit} />;
+          return <IframeTab key={tab.id} tab={tab} active={tab.id === activeTabId && !nativeOverlay} onUpdate={updateTab} onVisit={recordVisit} />;
         })}
+
+        {activeTab && isSettingsTab(activeTab) && (
+          <section className="settings-tab-page" aria-label="Настройки">
+            <button type="button" className="panel-close icon-button settings-tab-close" onClick={() => closeTab(activeTab.id)} aria-label="Закрыть настройки"><X size={18} /></button>
+            <SettingsPanel
+              settings={settings}
+              onChange={setSettings}
+              onClearData={clearData}
+              onClearHistory={clearHistory}
+              onClearSiteData={clearSiteData}
+              onResetSettings={resetSettings}
+              onChooseDownloadFolder={chooseDownloadFolder}
+              onResetDownloadFolder={resetDownloadFolder}
+              onOpenDownloadsFolder={openDownloadsFolder}
+              onOpenIncognito={openIncognitoTab}
+              onOpenPermissions={openPermissions}
+              currentUrl={null}
+              desktop={isDesktop()}
+              nativeKind={nativeKind}
+              adBlockerSupported={nativeKind === 'electron'}
+            />
+          </section>
+        )}
 
         {activeTab?.readingMode && activeTab.url && <ReaderView tab={activeTab} content={readerContent} loading={readerLoading} error={readerError} onClose={toggleReader} onRetry={() => void loadReader()} onOpenExternal={(url) => void openExternal(url)} />}
         {activeTab && !activeTab.url && <StartPage key={activeTab.id} onNavigate={(value) => navigate(value)} />}
@@ -1389,7 +1516,7 @@ export default function App() {
             <div className="error-card"><span className="error-icon"><XCircle size={28} /></span><span className="section-eyebrow">НЕ ПОЛУЧИЛОСЬ</span><h2>Страница не загрузилась</h2><p>{activeTab.error}</p><div className="error-actions"><button className="primary-button" onClick={reload}><RotateCw size={16} /> Попробовать снова</button><button className="secondary-button" onClick={() => activeTab.url && openExternal(activeTab.url)}><ExternalLink size={16} /> Открыть в системе</button></div></div>
           </div>
         )}
-        {!isDesktop() && activeTab?.url && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
+        {!isDesktop() && activeTab?.url && !isSettingsTab(activeTab) && !activeTab.error && !activeTab.readingMode && <div className="web-preview-note"><span><Zap size={13} /> Веб-превью</span><p>Некоторые сайты блокируют встраивание. Для полной версии запусти desktop.</p><button onClick={() => activeTab.url && openExternal(activeTab.url)}>Открыть в новой вкладке <ExternalLink size={13} /></button></div>}
       </div>
 
       {panel && panel !== 'settings' && (
@@ -1414,31 +1541,6 @@ export default function App() {
             {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} onControl={controlDownload} onRemove={removeDownload} desktop={isDesktop() && Boolean(window.neogara?.controlDownload)} />}
             {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} defaultPermissions={settings.defaultPermissions} supportedPermissions={supportedPermissions} desktop={isDesktop()} nativeKind={nativeKind} onChange={updateSitePermission} onDefaultChange={updateDefaultPermission} onRemove={removeSitePermissions} />}
           </aside>
-        </div>
-      )}
-
-      {panel === 'settings' && (
-        <div className="modal-scrim" onClick={() => setPanel(null)}>
-          <div className="settings-modal" onClick={(event) => event.stopPropagation()}>
-            <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть настройки"><X size={18} /></button>
-            <SettingsPanel
-              settings={settings}
-              onChange={setSettings}
-              onClearData={clearData}
-              onClearHistory={clearHistory}
-              onClearSiteData={clearSiteData}
-              onResetSettings={resetSettings}
-              onChooseDownloadFolder={chooseDownloadFolder}
-              onResetDownloadFolder={resetDownloadFolder}
-              onOpenDownloadsFolder={openDownloadsFolder}
-              onOpenIncognito={openIncognitoTab}
-              onOpenPermissions={openPermissions}
-              currentUrl={activeTab?.url || null}
-              desktop={isDesktop()}
-              nativeKind={nativeKind}
-              adBlockerSupported={nativeKind === 'electron'}
-            />
-          </div>
         </div>
       )}
 

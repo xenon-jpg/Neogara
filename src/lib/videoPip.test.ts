@@ -7,10 +7,11 @@ const script = readFileSync(resolve(process.cwd(), 'scripts/video-pip.js'), 'utf
 
 type PipResult = { ok: boolean; active: boolean; error?: string };
 
-function runPip(): Promise<PipResult> | PipResult {
+function runPip(request?: { source: string; x: number | null; y: number | null }): Promise<PipResult> | PipResult {
   // The helper is guest JavaScript, not a React module. Supplying the jsdom
   // document keeps this test focused on its real DOM traversal and API calls.
-  return new Function('document', `return (${script});`)(document) as Promise<PipResult> | PipResult;
+  const expression = `((neogaraPipTarget) => (${script}))(${request ? JSON.stringify(request) : 'null'})`;
+  return new Function('document', `return (${expression});`)(document) as Promise<PipResult> | PipResult;
 }
 
 function setPictureInPictureElement(value: HTMLVideoElement | null): void {
@@ -183,6 +184,24 @@ describe('guest video picture-in-picture helper', () => {
     });
 
     await expect(runPip()).resolves.toEqual({ ok: true, active: true });
+  });
+
+  it('uses the context-menu source instead of choosing another playing video', async () => {
+    const first = makeVideo();
+    const second = makeVideo();
+    first.src = 'https://cdn.example.com/first.mp4';
+    second.src = 'https://cdn.example.com/second.mp4';
+    const firstRequest = vi.fn();
+    const secondRequest = vi.fn(() => {
+      setPictureInPictureElement(second);
+      return Promise.resolve();
+    });
+    Object.defineProperty(first, 'requestPictureInPicture', { configurable: true, value: firstRequest });
+    Object.defineProperty(second, 'requestPictureInPicture', { configurable: true, value: secondRequest });
+
+    await expect(runPip({ source: second.src, x: null, y: null })).resolves.toEqual({ ok: true, active: true });
+    expect(secondRequest).toHaveBeenCalledOnce();
+    expect(firstRequest).not.toHaveBeenCalled();
   });
 
   it('reports when the page has no usable video', async () => {

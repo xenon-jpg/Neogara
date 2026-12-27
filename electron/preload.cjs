@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('neogara', {
   controlDownload: (id, action) => ipcRenderer.invoke('downloads:control', id, action),
   getReaderContent: (webContentsId) => ipcRenderer.invoke('webview:reader', webContentsId),
   togglePictureInPicture: (webContentsId) => ipcRenderer.invoke('webview:picture-in-picture', webContentsId),
+  toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
   saveTextFile: (filename, content) => ipcRenderer.invoke('shell:save-text', { filename, content }),
   clearIncognito: () => ipcRenderer.invoke('incognito:clear'),
   onOpenWindow: (callback) => {
@@ -45,5 +46,10 @@ contextBridge.exposeInMainWorld('neogara', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('neogara:pip-state', listener);
     return () => ipcRenderer.removeListener('neogara:pip-state', listener);
+  },
+  onZoomWheel: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('neogara:zoom-wheel', listener);
+    return () => ipcRenderer.removeListener('neogara:zoom-wheel', listener);
   },
 });

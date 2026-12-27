@@ -1,5 +1,5 @@
 use crate::{native_error, parse_http_url, safe_filename};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -20,6 +20,11 @@ const READER_SCRIPT: &str = include_str!("reader.js");
 const TAB_EVENT: &str = "neogara:tab-event";
 const OPEN_WINDOW_EVENT: &str = "neogara:open-window";
 const DOWNLOAD_EVENT: &str = "neogara:download";
+const ZOOM_WHEEL_EVENT: &str = "neogara:zoom-wheel";
+const GUEST_ACTION_SCHEME: &str = "neogara-action";
+const GUEST_INTERACTION_SCRIPT: &str = include_str!("guest_interactions.js");
+const PICTURE_IN_PICTURE_SCRIPT: &str = include_str!("../../scripts/video-pip.js");
+const PIP_EVENT: &str = "neogara:pip-state";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HistoryMove {
@@ -34,10 +39,14 @@ struct TabRecord {
     history: Vec<String>,
     history_index: usize,
     pending_move: Option<HistoryMove>,
+    active: bool,
+    // A per-document capability for the small navigation-only guest channel.
+    // It is not a Tauri IPC invoke key and grants no command or data access.
+    guest_token: String,
 }
 
 impl TabRecord {
-    fn new(url: String, incognito: bool) -> Self {
+    fn new(url: String, incognito: bool, guest_token: String, active: bool) -> Self {
         let title = hostname(&url);
         Self {
             url: url.clone(),
@@ -46,6 +55,8 @@ impl TabRecord {
             history: vec![url],
             history_index: 0,
             pending_move: None,
+            active,
+            guest_token,
         }
     }
 
@@ -147,6 +158,136 @@ fn hostname(value: &str) -> String {
         .ok()
         .and_then(|url| url.host_str().map(str::to_lowercase))
         .unwrap_or_default()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuestActionPayload {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    delta_y: Option<f64>,
+    #[serde(default)]
+    active: Option<bool>,
+}
+
+struct GuestAction {
+    kind: String,
+    token: String,
+    payload: GuestActionPayload,
+}
+
+/// Parses the deliberately small, one-way navigation channel used by the
+/// injected guest UI. It never accepts an invoke key or a Tauri command.
+fn parse_guest_action(url: &Url) -> Option<GuestAction> {
+    if url.scheme() != GUEST_ACTION_SCHEME {
+        return None;
+    }
+    let mut token = None;
+    let mut data = None;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "token" => token = Some(value.into_owned()),
+            "data" => data = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    let payload = serde_json::from_str(data.as_deref()?).ok()?;
+    Some(GuestAction {
+        kind: url.path().trim_matches('/').to_string(),
+        token: token?,
+        payload,
+    })
+}
+
+fn guest_action_allowed(app: &AppHandle, label: &str, token: &str) -> bool {
+    let state = app.state::<BrowserState>();
+    let tabs = state.tabs.lock().unwrap_or_else(|error| error.into_inner());
+    tabs.get(label)
+        .is_some_and(|record| record.guest_token == token)
+}
+
+/// Handles navigation-level guest actions and returns whether the URL was a
+/// Neogara action (including a malformed or unauthenticated one, which must be
+/// cancelled rather than allowed to navigate the guest).
+fn handle_guest_action(
+    app: &AppHandle,
+    window: &Window,
+    label: &str,
+    url: &Url,
+) -> bool {
+    if url.scheme() != GUEST_ACTION_SCHEME {
+        return false;
+    }
+    let Some(action) = parse_guest_action(url) else {
+        return true;
+    };
+    if !guest_action_allowed(app, label, &action.token) {
+        return true;
+    }
+
+    match action.kind.as_str() {
+        "open" => {
+            if let Some(parsed) = action
+                .payload
+                .url
+                .as_deref()
+                .and_then(|value| parse_http_url(value).ok())
+            {
+                let _ = app.emit(
+                    OPEN_WINDOW_EVENT,
+                    serde_json::json!({
+                        "webContentsId": label,
+                        "url": parsed.to_string(),
+                        "forceNewTab": true,
+                    }),
+                );
+            }
+        }
+        "zoom" => {
+            if let Some(delta_y) = action
+                .payload
+                .delta_y
+                .filter(|value| value.is_finite() && *value != 0.0)
+            {
+                let _ = app.emit(
+                    ZOOM_WHEEL_EVENT,
+                    serde_json::json!({
+                        "webContentsId": label,
+                        "deltaY": delta_y,
+                    }),
+                );
+            }
+        }
+        "fullscreen" => {
+            let active = {
+                let state = app.state::<BrowserState>();
+                let tabs = state.tabs.lock().unwrap_or_else(|error| error.into_inner());
+                tabs.get(label).map(|record| record.active).unwrap_or(false)
+            };
+            if active {
+                if let Ok(fullscreen) = window.is_fullscreen() {
+                    let _ = window.set_fullscreen(!fullscreen);
+                }
+            }
+        }
+        "inspect" => {
+            #[cfg(debug_assertions)]
+            if let Some(webview) = app.get_webview(label) {
+                webview.open_devtools();
+            }
+        }
+        "pip-state" => {
+            if let Some(active) = action.payload.active {
+                let _ = app.emit(
+                    PIP_EVENT,
+                    serde_json::json!({ "webContentsId": label, "active": active }),
+                );
+            }
+        }
+        _ => {}
+    }
+    true
 }
 
 fn valid_label(label: &str) -> bool {
@@ -430,13 +571,17 @@ pub async fn create_browser_webview(
     let width = finite(width, false)?;
     let height = finite(height, false)?;
     let parsed = parse_http_url(&url)?;
+    let guest_token = Uuid::new_v4().simple().to_string();
     let data_dir = {
         let state = app.state::<BrowserState>();
         let mut tabs = state.tabs.lock().unwrap_or_else(|error| error.into_inner());
         if tabs.contains_key(&label) {
             return Err(format!("Native webview «{label}» уже существует"));
         }
-        tabs.insert(label.clone(), TabRecord::new(parsed.to_string(), incognito));
+        tabs.insert(
+            label.clone(),
+            TabRecord::new(parsed.to_string(), incognito, guest_token.clone(), active),
+        );
         if incognito {
             state.incognito_data_dir.clone()
         } else {
@@ -455,12 +600,15 @@ pub async fn create_browser_webview(
 
     let navigation_app = app.clone();
     let navigation_label = label.clone();
+    let navigation_window = window.clone();
     let page_app = app.clone();
     let page_label = label.clone();
     let title_app = app.clone();
     let title_label = label.clone();
     let window_app = app.clone();
     let window_label = label.clone();
+    let action_window = window.clone();
+    let guest_script = GUEST_INTERACTION_SCRIPT.replace("__NEOGARA_GUEST_TOKEN__", &guest_token);
     let download_app = app.clone();
     let download_label = label.clone();
     let permission_app = app.clone();
@@ -469,7 +617,11 @@ pub async fn create_browser_webview(
     let builder = WebviewBuilder::<tauri::Wry>::new(label.clone(), WebviewUrl::External(parsed))
         .data_directory(data_dir)
         .incognito(incognito)
+        .initialization_script_for_all_frames(guest_script)
         .on_navigation(move |url| {
+            if handle_guest_action(&navigation_app, &navigation_window, &navigation_label, url) {
+                return false;
+            }
             if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
                 return false;
             }
@@ -517,6 +669,9 @@ pub async fn create_browser_webview(
             }
         })
         .on_new_window(move |url, _features| {
+            if handle_guest_action(&window_app, &action_window, &window_label, &url) {
+                return NewWindowResponse::Deny;
+            }
             if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() {
                 let _ = window_app.emit(
                     OPEN_WINDOW_EVENT,
@@ -714,11 +869,18 @@ pub async fn set_browser_webview_active(
     active: bool,
 ) -> Result<(), String> {
     let webview = get_webview(&app, &label)?;
-    if active {
-        webview.show().and_then(|()| webview.set_focus()).map_err(native_error)
+    let result = if active {
+        webview.show().and_then(|()| webview.set_focus())
     } else {
-        webview.hide().map_err(native_error)
+        webview.hide()
+    };
+    result.map_err(native_error)?;
+    let state = app.state::<BrowserState>();
+    let mut tabs = state.tabs.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(record) = tabs.get_mut(&label) {
+        record.active = active;
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -924,6 +1086,69 @@ pub async fn reader_content(app: AppHandle, label: String) -> Result<serde_json:
         .map_err(|_| "Время чтения статьи истекло".to_string())?
         .map_err(|_| "Вкладка закрылась во время чтения".to_string())?;
     parse_reader_result(result)
+}
+
+fn parse_picture_in_picture_result(result: String) -> Result<bool, String> {
+    let mut value: serde_json::Value = serde_json::from_str(&result)
+        .map_err(|_| "Не удалось получить результат picture-in-picture".to_string())?;
+    // WebKit can wrap the evaluation result in another JSON string.
+    if let Some(inner) = value.as_str().map(str::to_owned) {
+        value = serde_json::from_str(&inner)
+            .map_err(|_| "Не удалось получить результат picture-in-picture".to_string())?;
+    }
+    if !value.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Err(value
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Не удалось изменить picture-in-picture")
+            .to_string());
+    }
+    value
+        .get("active")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| "Не удалось получить результат picture-in-picture".to_string())
+}
+
+/// Toggles the real page video through the same helper used by Electron.
+/// The callback is necessary because PiP requests are asynchronous on all
+/// three desktop webview backends.
+#[tauri::command]
+pub async fn toggle_browser_picture_in_picture(
+    app: AppHandle,
+    window: Window,
+    label: String,
+) -> Result<serde_json::Value, String> {
+    if window.label() != "main" {
+        return Err("Picture-in-picture доступно только из главного окна Neogara".to_string());
+    }
+    let webview = get_webview(&app, &label)?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let sender = Mutex::new(Some(sender));
+    // Keep the optional target in a lexical parameter even for the toolbar:
+    // a guest page must not be able to influence selection through a global
+    // variable with the helper's parameter name.
+    let script = format!("((neogaraPipTarget) => ({}))(null)", PICTURE_IN_PICTURE_SCRIPT);
+    webview
+        .eval_with_callback(script, move |result| {
+            let pending = sender
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(sender) = pending {
+                let _ = sender.send(result);
+            }
+        })
+        .map_err(native_error)?;
+    let result = tokio::time::timeout(Duration::from_secs(15), receiver)
+        .await
+        .map_err(|_| "Время picture-in-picture истекло".to_string())?
+        .map_err(|_| "Вкладка закрылась во время picture-in-picture".to_string())?;
+    let active = parse_picture_in_picture_result(result)?;
+    let _ = app.emit(
+        PIP_EVENT,
+        serde_json::json!({ "webContentsId": label, "active": active }),
+    );
+    Ok(serde_json::json!({ "active": active }))
 }
 
 #[tauri::command]

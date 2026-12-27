@@ -33,6 +33,8 @@ export interface Tab {
   pinned?: boolean;
   groupId?: string;
   readingMode?: boolean;
+  /** Internal Neogara page rendered by the embedder, not by a webview. */
+  internalPage?: 'settings';
   favicon?: string;
   loading: boolean;
   error?: string;
@@ -154,6 +156,13 @@ export interface NeogaraTabEvent {
 export interface NeogaraOpenWindowEvent {
   webContentsId: NeogaraViewId;
   url: string;
+  /** Explicit middle-click/Ctrl+click/context-menu actions always use a tab. */
+  forceNewTab?: boolean;
+}
+
+export interface NeogaraZoomWheelEvent {
+  webContentsId: NeogaraViewId;
+  deltaY: number;
 }
 
 export interface PictureInPictureResult {
@@ -163,6 +172,7 @@ export interface PictureInPictureResult {
 export interface NeogaraPictureInPictureEvent {
   webContentsId: NeogaraViewId;
   active: boolean;
+  error?: string;
 }
 
 export interface NeogaraPermissionRequestEvent {
