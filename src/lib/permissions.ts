@@ -1,13 +1,76 @@
-import type { PermissionChoice, SitePermissionKey, SitePermissionMap } from '../types';
+import type { DefaultPermissionMap, PermissionChoice, SitePermissionKey, SitePermissionMap } from '../types';
 
-export const SITE_PERMISSION_KEYS: SitePermissionKey[] = ['camera', 'microphone', 'notifications', 'geolocation'];
+export const SITE_PERMISSION_KEYS: SitePermissionKey[] = [
+  'camera',
+  'microphone',
+  'notifications',
+  'geolocation',
+  'clipboardRead',
+  'clipboardWrite',
+  'displayCapture',
+  'midi',
+  'midiSysex',
+  'sensors',
+  'localFonts',
+  'windowManagement',
+  'pointerLock',
+  'fileSystemAccess',
+];
 
 export const SITE_PERMISSION_LABELS: Record<SitePermissionKey, string> = {
   camera: 'Камера',
   microphone: 'Микрофон',
   notifications: 'Уведомления',
   geolocation: 'Геолокация',
+  clipboardRead: 'Чтение буфера обмена',
+  clipboardWrite: 'Запись в буфер обмена',
+  displayCapture: 'Захват экрана',
+  midi: 'MIDI-устройства',
+  midiSysex: 'Системные сообщения MIDI',
+  sensors: 'Датчики движения',
+  localFonts: 'Локальные шрифты',
+  windowManagement: 'Управление окнами',
+  pointerLock: 'Захват указателя',
+  fileSystemAccess: 'Доступ к файловой системе',
 };
+
+export const SITE_PERMISSION_PROMPTS: Record<SitePermissionKey, string> = {
+  camera: 'доступ к камере',
+  microphone: 'доступ к микрофону',
+  notifications: 'уведомления',
+  geolocation: 'геолокацию',
+  clipboardRead: 'чтение буфера обмена',
+  clipboardWrite: 'запись в буфер обмена',
+  displayCapture: 'захват экрана',
+  midi: 'доступ к MIDI-устройствам',
+  midiSysex: 'системные сообщения MIDI',
+  sensors: 'доступ к датчикам',
+  localFonts: 'доступ к локальным шрифтам',
+  windowManagement: 'управление окнами',
+  pointerLock: 'захват указателя',
+  fileSystemAccess: 'доступ к файловой системе',
+};
+
+export const DEFAULT_PERMISSION_DEFAULTS: DefaultPermissionMap = {
+  camera: 'ask',
+  microphone: 'ask',
+  notifications: 'ask',
+  geolocation: 'ask',
+  clipboardRead: 'ask',
+  clipboardWrite: 'ask',
+  displayCapture: 'ask',
+  midi: 'ask',
+  midiSysex: 'ask',
+  sensors: 'ask',
+  localFonts: 'ask',
+  windowManagement: 'ask',
+  pointerLock: 'ask',
+  fileSystemAccess: 'ask',
+};
+
+export function permissionPromptLabel(permission: string): string {
+  return SITE_PERMISSION_PROMPTS[permission as SitePermissionKey] || permission;
+}
 
 export const PERMISSION_CHOICE_LABELS: Record<PermissionChoice, string> = {
   ask: 'Спрашивать',
@@ -24,6 +87,21 @@ export function siteHostname(value: string | null | undefined): string {
   }
 }
 
+function isPermissionChoice(value: unknown): value is PermissionChoice {
+  return value === 'ask' || value === 'allow' || value === 'deny';
+}
+
+export function normalizePermissionDefaults(value: unknown): DefaultPermissionMap {
+  const stored = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Partial<Record<SitePermissionKey, unknown>>
+    : {};
+  const result = { ...DEFAULT_PERMISSION_DEFAULTS };
+  for (const key of SITE_PERMISSION_KEYS) {
+    if (isPermissionChoice(stored[key])) result[key] = stored[key];
+  }
+  return result;
+}
+
 export function normalizeSitePermissions(value: unknown): SitePermissionMap {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const result: SitePermissionMap = {};
@@ -33,7 +111,7 @@ export function normalizeSitePermissions(value: unknown): SitePermissionMap {
     const rules: Partial<Record<SitePermissionKey, PermissionChoice>> = {};
     for (const key of SITE_PERMISSION_KEYS) {
       const choice = (rawRules as Record<string, unknown>)[key];
-      if (choice === 'ask' || choice === 'allow' || choice === 'deny') rules[key] = choice;
+      if (isPermissionChoice(choice)) rules[key] = choice;
     }
     if (Object.keys(rules).length) result[site] = rules;
   }

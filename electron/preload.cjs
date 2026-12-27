@@ -13,10 +13,17 @@ contextBridge.exposeInMainWorld('neogara', {
   setAdBlocker: (enabled) => ipcRenderer.invoke('adblock:set-enabled', enabled),
   setAdBlockExceptions: (exceptions) => ipcRenderer.invoke('adblock:set-exceptions', exceptions),
   setSitePermissions: (permissions) => ipcRenderer.invoke('permissions:set', permissions),
+  setDefaultPermissions: (permissions) => ipcRenderer.invoke('permissions:defaults:set', permissions),
+  getPermissionCapabilities: () => ipcRenderer.invoke('permissions:capabilities'),
+  setPageZoom: (factor) => ipcRenderer.invoke('page-zoom:set', factor),
+  setDownloadFolder: (folder) => ipcRenderer.invoke('downloads:set-folder', folder),
+  chooseDownloadFolder: () => ipcRenderer.invoke('downloads:choose-folder'),
+  clearBrowsingData: () => ipcRenderer.invoke('browsing-data:clear'),
   respondToPermission: (id, allowed) => ipcRenderer.invoke('permissions:respond', id, allowed),
   permissionsReady: () => ipcRenderer.invoke('permissions:ready'),
   controlDownload: (id, action) => ipcRenderer.invoke('downloads:control', id, action),
   getReaderContent: (webContentsId) => ipcRenderer.invoke('webview:reader', webContentsId),
+  togglePictureInPicture: (webContentsId) => ipcRenderer.invoke('webview:picture-in-picture', webContentsId),
   saveTextFile: (filename, content) => ipcRenderer.invoke('shell:save-text', { filename, content }),
   clearIncognito: () => ipcRenderer.invoke('incognito:clear'),
   onOpenWindow: (callback) => {
@@ -33,5 +40,10 @@ contextBridge.exposeInMainWorld('neogara', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('permission:request', listener);
     return () => ipcRenderer.removeListener('permission:request', listener);
+  },
+  onPictureInPicture: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('neogara:pip-state', listener);
+    return () => ipcRenderer.removeListener('neogara:pip-state', listener);
   },
 });

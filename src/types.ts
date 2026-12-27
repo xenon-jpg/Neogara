@@ -63,7 +63,22 @@ export interface Bookmark {
 }
 
 export type PermissionChoice = 'ask' | 'allow' | 'deny';
-export type SitePermissionKey = 'camera' | 'microphone' | 'notifications' | 'geolocation';
+export type SitePermissionKey =
+  | 'camera'
+  | 'microphone'
+  | 'notifications'
+  | 'geolocation'
+  | 'clipboardRead'
+  | 'clipboardWrite'
+  | 'displayCapture'
+  | 'midi'
+  | 'midiSysex'
+  | 'sensors'
+  | 'localFonts'
+  | 'windowManagement'
+  | 'pointerLock'
+  | 'fileSystemAccess';
+export type DefaultPermissionMap = Record<SitePermissionKey, PermissionChoice>;
 export type SitePermissionMap = Record<string, Partial<Record<SitePermissionKey, PermissionChoice>>>;
 
 export interface DownloadEntry {
@@ -86,6 +101,11 @@ export interface Settings {
   restoreTabs: boolean;
   showBookmarksBar: boolean;
   openLinksInNewTab: boolean;
+  showHomeButton: boolean;
+  homePageUrl: string;
+  pageZoom: number;
+  downloadFolder: string;
+  defaultPermissions: DefaultPermissionMap;
   shortcuts: ShortcutMap;
 }
 
@@ -134,6 +154,15 @@ export interface NeogaraTabEvent {
 export interface NeogaraOpenWindowEvent {
   webContentsId: NeogaraViewId;
   url: string;
+}
+
+export interface PictureInPictureResult {
+  active: boolean;
+}
+
+export interface NeogaraPictureInPictureEvent {
+  webContentsId: NeogaraViewId;
+  active: boolean;
 }
 
 export interface NeogaraPermissionRequestEvent {

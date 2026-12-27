@@ -2,9 +2,11 @@ mod browser;
 mod updater;
 
 use browser::{
-    clear_incognito, create_browser_webview, destroy_browser_webview, go_back_browser_webview,
-    go_forward_browser_webview, navigate_browser_webview, reader_content, reload_browser_webview,
-    set_browser_webview_active, set_browser_webview_bounds, set_site_permissions,
+    clear_browsing_data, clear_incognito, create_browser_webview, destroy_browser_webview,
+    go_back_browser_webview, go_forward_browser_webview, navigate_browser_webview,
+    permission_capabilities, reader_content, reload_browser_webview, set_browser_webview_active,
+    set_browser_webview_bounds, set_default_permissions, set_download_folder, set_page_zoom,
+    set_site_permissions,
 };
 use tauri::{AppHandle, Manager, Window};
 use tauri_plugin_dialog::DialogExt;
@@ -74,7 +76,7 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_downloads_folder(app: AppHandle) -> Result<(), String> {
-    let directory = app.path().download_dir().map_err(native_error)?;
+    let directory = app.state::<browser::BrowserState>().download_directory();
     std::fs::create_dir_all(&directory).map_err(native_error)?;
     app.opener()
         .open_path(directory.to_string_lossy().into_owned(), None::<&str>)
@@ -94,7 +96,7 @@ async fn save_text_file(
         .and_then(|value| value.to_str())
         .unwrap_or("txt")
         .to_string();
-    let directory = app.path().download_dir().map_err(native_error)?;
+    let directory = app.state::<browser::BrowserState>().download_directory();
     let (sender, receiver) = tokio::sync::oneshot::channel();
 
     window
@@ -124,6 +126,34 @@ async fn save_text_file(
         .map_err(|_| "Не удалось получить результат диалога сохранения".to_string())?
 }
 
+#[tauri::command]
+async fn choose_download_folder(
+    app: AppHandle,
+    window: Window,
+) -> Result<Option<String>, String> {
+    let directory = app.state::<browser::BrowserState>().download_directory();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_title("Выбрать папку загрузок")
+        .set_directory(directory)
+        .pick_folder(move |file_path| {
+            let result: Result<Option<String>, String> = match file_path {
+                Some(file_path) => file_path
+                    .into_path()
+                    .map(|path| Some(path.to_string_lossy().into_owned()))
+                    .map_err(native_error),
+                None => Ok(None),
+            };
+            let _ = sender.send(result);
+        });
+    let result = receiver
+        .await
+        .map_err(|_| "Не удалось получить результат диалога выбора папки".to_string())?;
+    result
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -145,6 +175,7 @@ pub fn run() {
             open_external,
             open_downloads_folder,
             save_text_file,
+            choose_download_folder,
             create_browser_webview,
             destroy_browser_webview,
             set_browser_webview_bounds,
@@ -154,7 +185,12 @@ pub fn run() {
             go_back_browser_webview,
             go_forward_browser_webview,
             set_site_permissions,
+            set_default_permissions,
+            permission_capabilities,
+            set_page_zoom,
+            set_download_folder,
             reader_content,
+            clear_browsing_data,
             clear_incognito,
         ])
         .run(tauri::generate_context!())

@@ -296,6 +296,9 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; bac
 .theme-options button svg:last-child:not(:first-child) { margin-left: auto; }
 .select-wrap { position: relative; }
 .select-wrap select { width: 100%; height: 38px; padding: 0 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--field); color: var(--text-soft); font-size: 11px; }
+.settings-field { display: flex; flex-direction: column; gap: 7px; margin-top: 15px; color: var(--muted); font-size: 10px; }
+.settings-field input { width: 100%; height: 38px; padding: 0 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--field); color: var(--text-soft); font-size: 11px; }
+.settings-field input:focus { border-color: var(--accent); outline: none; }
 .settings-toggles { display: flex; flex-direction: column; gap: 17px; }
 .toggle-row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 15px; cursor: pointer; }
 .toggle-row > span { display: flex; flex-direction: column; gap: 5px; }
@@ -316,6 +319,7 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; bac
 .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-incognito-action { margin-top: 17px; }
 .settings-actions .secondary-button:disabled { opacity: .45; cursor: not-allowed; }
+.data-clear-actions { margin-top: 12px; }
 .settings-note { margin: 10px 0 0; color: var(--muted); font-size: 10px; line-height: 1.45; }
 .shortcut-list { display: flex; flex-direction: column; gap: 10px; }
 .shortcut-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; color: var(--muted); font-size: 10px; }
@@ -458,7 +462,11 @@ kbd { padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; bac
 .reader-state p { max-width: 390px; margin: 0 0 20px; font-size: 12px; line-height: 1.6; }
 
 /* Permissions */
+.permissions-scroll { min-height: 0; flex: 1; overflow-y: auto; margin: 0 -5px; padding: 0 5px; }
+.permissions-scroll .permissions-list { flex: none; overflow: visible; }
 .permissions-list { margin-top: 20px; }
+.permission-defaults { margin-top: 18px; background: var(--accent-soft); }
+.permission-defaults .permission-site-heading { margin-bottom: 12px; }
 .permission-site { margin-bottom: 15px; padding: 12px; border: 1px solid var(--border-soft); border-radius: 11px; background: var(--field); }
 .permission-site-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .permission-site-heading > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }

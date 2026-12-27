@@ -14,7 +14,9 @@ fileOptions:
     - dist/**/*
     - electron/main.cjs
     - electron/preload.cjs
+    - electron/guest-preload.cjs
     - electron/updater.cjs
+    - scripts/video-pip.js
     - package.json
     # electron-builder includes only production dependencies from this pattern.
     - node_modules/**/*

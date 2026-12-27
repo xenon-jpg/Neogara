@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDefaultSettings, normalizeSettings } from './settings';
+import { createDefaultSettings, normalizeHomePageUrl, normalizeSettings } from './settings';
 import { DEFAULT_SHORTCUTS } from './shortcuts';
 
 describe('settings normalization', () => {
@@ -40,6 +40,25 @@ describe('settings normalization', () => {
       openLinksInNewTab: 'yes',
     });
     expect(invalid).toEqual(createDefaultSettings());
+  });
+
+  it('normalizes homepage, zoom, download folder and permission defaults', () => {
+    const settings = normalizeSettings({
+      showHomeButton: true,
+      homePageUrl: 'example.com/start',
+      pageZoom: 4,
+      downloadFolder: '/tmp/neogara-files',
+      defaultPermissions: { camera: 'allow', microphone: 'invalid' },
+    });
+
+    expect(settings.showHomeButton).toBe(true);
+    expect(settings.homePageUrl).toBe('https://example.com/start');
+    expect(settings.pageZoom).toBe(3);
+    expect(settings.downloadFolder).toBe('/tmp/neogara-files');
+    expect(settings.defaultPermissions.camera).toBe('allow');
+    expect(settings.defaultPermissions.microphone).toBe('ask');
+    expect(normalizeHomePageUrl('javascript:alert(1)')).toBe('');
+    expect(normalizeHomePageUrl('')).toBe('');
   });
 
   it('rejects modifier-only bindings and resolves duplicate stored bindings', () => {

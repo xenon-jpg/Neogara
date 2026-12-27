@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { SettingsPanel } from './Panels';
 import type { Settings } from '../types';
 import { DEFAULT_SHORTCUTS } from '../lib/shortcuts';
+import { DEFAULT_PERMISSION_DEFAULTS } from '../lib/permissions';
 
 const settings: Settings = {
   theme: 'dark',
@@ -13,6 +14,11 @@ const settings: Settings = {
   restoreTabs: true,
   showBookmarksBar: false,
   openLinksInNewTab: true,
+  showHomeButton: false,
+  homePageUrl: '',
+  pageZoom: 1,
+  downloadFolder: '',
+  defaultPermissions: { ...DEFAULT_PERMISSION_DEFAULTS },
   shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
@@ -20,6 +26,9 @@ const callbacks = {
   onChange: () => {},
   onClearData: () => {},
   onClearHistory: () => {},
+  onClearSiteData: () => {},
+  onChooseDownloadFolder: () => {},
+  onResetDownloadFolder: () => {},
   onResetSettings: () => {},
   onOpenDownloadsFolder: () => {},
   onOpenIncognito: () => {},

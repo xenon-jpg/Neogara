@@ -53,6 +53,27 @@ describe('App settings persistence and effects', () => {
     expect(document.documentElement.dataset.theme).toBe('light');
   });
 
+  it('persists and applies homepage, zoom and permission defaults', async () => {
+    localStorage.setItem('neogara.settings', JSON.stringify({
+      showHomeButton: true,
+      homePageUrl: 'example.com',
+      pageZoom: 1.5,
+      defaultPermissions: { camera: 'allow' },
+    }));
+    render(<App />);
+
+    await waitFor(() => {
+      expect(savedSettings()).toMatchObject({
+        showHomeButton: true,
+        homePageUrl: 'https://example.com/',
+        pageZoom: 1.5,
+        defaultPermissions: { camera: 'allow', microphone: 'ask' },
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Домашняя страница' }));
+    await waitFor(() => expect(document.querySelector('iframe')?.getAttribute('src')).toBe('https://example.com/'));
+  });
+
   it('persists controls changed in the settings panel', async () => {
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));

@@ -4,9 +4,12 @@ import type {
   NeogaraDownloadEvent,
   NeogaraOpenWindowEvent,
   NeogaraPermissionRequestEvent,
+  NeogaraPictureInPictureEvent,
   NeogaraTabEvent,
+  PictureInPictureResult,
   NeogaraViewId,
   ReaderContent,
+  SitePermissionKey,
   SitePermissionMap,
 } from './types';
 
@@ -33,16 +36,24 @@ export interface NeogaraBridge {
   setAdBlocker?: (enabled: boolean) => Promise<void>;
   setAdBlockExceptions?: (exceptions: string[]) => Promise<string[]>;
   setSitePermissions?: (permissions: SitePermissionMap) => Promise<SitePermissionMap>;
+  setDefaultPermissions?: (permissions: import('./types').DefaultPermissionMap) => Promise<import('./types').DefaultPermissionMap>;
+  getPermissionCapabilities?: () => Promise<SitePermissionKey[]>;
+  setPageZoom?: (factor: number) => Promise<void>;
+  setDownloadFolder?: (folder: string) => Promise<string>;
+  chooseDownloadFolder?: () => Promise<string | null>;
+  clearBrowsingData?: () => Promise<void>;
   respondToPermission?: (id: string, allowed: boolean) => Promise<boolean>;
   permissionsReady?: () => Promise<boolean>;
   controlDownload?: (id: string, action: 'pause' | 'resume' | 'cancel') => Promise<boolean>;
   getReaderContent?: (webContentsId: NeogaraViewId) => Promise<ReaderContent>;
+  togglePictureInPicture?: (webContentsId: NeogaraViewId) => Promise<PictureInPictureResult>;
   saveTextFile: (filename: string, content: string) => Promise<boolean>;
   clearIncognito?: () => Promise<void>;
   onTabEvent?: (callback: (event: NeogaraTabEvent) => void) => () => void;
   onOpenWindow?: (callback: (event: NeogaraOpenWindowEvent) => void) => () => void;
   onDownload?: (callback: (event: NeogaraDownloadEvent) => void) => () => void;
   onPermissionRequest?: (callback: (event: NeogaraPermissionRequestEvent) => void) => () => void;
+  onPictureInPicture?: (callback: (event: NeogaraPictureInPictureEvent) => void) => () => void;
 }
 
 declare global {

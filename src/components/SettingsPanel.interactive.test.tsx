@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SettingsPanel } from './Panels';
 import { DEFAULT_SHORTCUTS } from '../lib/shortcuts';
+import { DEFAULT_PERMISSION_DEFAULTS } from '../lib/permissions';
 import type { Settings } from '../types';
 
 const settings: Settings = {
@@ -14,12 +15,20 @@ const settings: Settings = {
   restoreTabs: true,
   showBookmarksBar: false,
   openLinksInNewTab: true,
+  showHomeButton: false,
+  homePageUrl: '',
+  pageZoom: 1,
+  downloadFolder: '',
+  defaultPermissions: { ...DEFAULT_PERMISSION_DEFAULTS },
   shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 const callbacks = {
   onClearData: () => {},
   onClearHistory: () => {},
+  onClearSiteData: () => {},
+  onChooseDownloadFolder: () => {},
+  onResetDownloadFolder: () => {},
   onResetSettings: () => {},
   onOpenDownloadsFolder: () => {},
   onOpenIncognito: () => {},
@@ -51,6 +60,29 @@ describe('SettingsPanel interactions', () => {
     expect((screen.getByRole('checkbox', { name: 'Ссылки в новой вкладке' }) as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Панель закладок' }));
     expect(onChange).toHaveBeenLastCalledWith({ ...settings, showBookmarksBar: true });
+  });
+
+  it('wires homepage, zoom and native data actions', () => {
+    const onChange = vi.fn();
+    const onChooseDownloadFolder = vi.fn();
+    const onResetDownloadFolder = vi.fn();
+    const onClearSiteData = vi.fn();
+    const { unmount } = render(<SettingsPanel {...callbacks} settings={settings} onChange={onChange} desktop />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Показывать кнопку «Домой»' }));
+    expect(onChange).toHaveBeenLastCalledWith({ ...settings, showHomeButton: true });
+    fireEvent.change(screen.getByLabelText('Адрес домашней страницы'), { target: { value: 'https://example.com/' } });
+    expect(onChange).toHaveBeenLastCalledWith({ ...settings, homePageUrl: 'https://example.com/' });
+    fireEvent.change(screen.getByLabelText('Масштаб страниц'), { target: { value: '1.5' } });
+    expect(onChange).toHaveBeenLastCalledWith({ ...settings, pageZoom: 1.5 });
+    unmount();
+
+    render(<SettingsPanel {...callbacks} settings={{ ...settings, downloadFolder: '/tmp/files' }} onChange={onChange} onChooseDownloadFolder={onChooseDownloadFolder} onResetDownloadFolder={onResetDownloadFolder} onClearSiteData={onClearSiteData} desktop defaultTab="data" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать папку' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Системная папка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Очистить cookies, кэш и данные сайтов' }));
+    expect(onChooseDownloadFolder).toHaveBeenCalledOnce();
+    expect(onResetDownloadFolder).toHaveBeenCalledOnce();
+    expect(onClearSiteData).toHaveBeenCalledOnce();
   });
 
   it('calls data actions and captures a new shortcut', () => {
