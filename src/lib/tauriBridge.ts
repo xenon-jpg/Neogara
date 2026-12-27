@@ -107,6 +107,12 @@ export function createTauriBridge(): NonNullable<Window['neogara']> {
     goBackWebview: (label) => runSerial(label, () => invoke<void>('go_back_browser_webview', { label })),
     goForwardWebview: (label) => runSerial(label, () => invoke<void>('go_forward_browser_webview', { label })),
     setSitePermissions: (permissions) => invoke('set_site_permissions', { permissions }),
+    setDefaultPermissions: (permissions) => invoke('set_default_permissions', { permissions }),
+    getPermissionCapabilities: () => invoke('permission_capabilities'),
+    setPageZoom: (factor) => invoke<void>('set_page_zoom', { factor }),
+    setDownloadFolder: (folder) => invoke<string>('set_download_folder', { folder }),
+    chooseDownloadFolder: () => invoke<string | null>('choose_download_folder'),
+    clearBrowsingData: () => invoke<void>('clear_browsing_data'),
     clearIncognito: () => invoke<void>('clear_incognito'),
     getReaderContent: (id: NeogaraViewId) => {
       if (typeof id !== 'string') return Promise.reject(new Error('Tauri reader mode requires a native webview label'));

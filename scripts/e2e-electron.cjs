@@ -11,12 +11,38 @@ const article = `<!doctype html>
 <article><h1>Native navigation works</h1><p>This text came from the Electron guest webview.</p></article>
 </body></html>`;
 
+// A canvas capture stream is a real HTMLVideoElement with real video frames,
+// but it needs no downloaded media fixture. The E2E clicks Neogara's toolbar,
+// rather than a page button, to exercise the native user-activation path.
+const pipArticle = `<!doctype html>
+<html><head><title>Neogara PiP E2E</title></head><body>
+<canvas id="pip-canvas" width="640" height="360"></canvas>
+<video id="pip-video" muted autoplay playsinline></video>
+<script>
+const canvas = document.getElementById('pip-canvas');
+const context = canvas.getContext('2d');
+let frame = 0;
+setInterval(() => {
+  context.fillStyle = frame++ % 2 ? '#123456' : '#654321';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+}, 33);
+const video = document.getElementById('pip-video');
+video.srcObject = canvas.captureStream(30);
+video.play().catch(() => {});
+</script>
+</body></html>`;
+
 async function createFixture() {
   const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'neogara-electron-e2e-'));
   const downloads = path.join(temporaryDirectory, 'downloads');
   fs.mkdirSync(downloads);
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://fixture.invalid');
+    if (url.pathname === '/pip') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      response.end(pipArticle);
+      return;
+    }
     if (url.pathname === '/download.txt') {
       response.writeHead(200, {
         'Content-Type': 'text/plain; charset=utf-8',
@@ -92,6 +118,40 @@ async function waitForGuest(app, url, title) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`Guest webview did not reach ${url}${title ? ` with title ${title}` : ''}; snapshots: ${JSON.stringify(snapshots)}`);
+}
+
+async function guestPiPSnapshot(app, url) {
+  return app.evaluate(({ webContents }, guestUrl) => {
+    const contents = webContents.getAllWebContents().find((item) => item.getType() === 'webview' && item.getURL() === guestUrl);
+    if (!contents) return null;
+    return contents.executeJavaScript(`({
+      active: Boolean(document.pictureInPictureElement),
+      ready: (() => {
+        const video = document.querySelector('video');
+        return Boolean(video && video.readyState >= 1 && video.videoWidth > 0);
+      })()
+    })`).catch(() => null);
+  }, url);
+}
+
+async function waitForPiPReady(app, url) {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const snapshot = await guestPiPSnapshot(app, url);
+    if (snapshot?.ready) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Guest video did not become ready for PiP at ${url}`);
+}
+
+async function waitForPiPState(app, url, active) {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const snapshot = await guestPiPSnapshot(app, url);
+    if (snapshot && snapshot.active === active) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Guest PiP state did not become ${active ? 'active' : 'inactive'} at ${url}`);
 }
 
 async function waitForTabTitle(page, title) {
@@ -189,6 +249,24 @@ async function browserScenario({ app, page, fixture }) {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
 }
 
+async function pipScenario({ app, page, fixture }) {
+  await page.locator('.start-input-field').waitFor();
+  const url = `${fixture.baseUrl}/pip`;
+  await navigate(page, url);
+  await waitForGuest(app, url, 'Neogara PiP E2E');
+  await waitForPiPReady(app, url);
+
+  const openButton = page.getByRole('button', { name: 'Открыть видео в picture-in-picture', exact: true });
+  await openButton.click();
+  const returnButton = page.getByRole('button', { name: 'Вернуть видео в вкладку', exact: true });
+  await returnButton.waitFor();
+  await waitForPiPState(app, url, true);
+
+  await returnButton.click();
+  await openButton.waitFor();
+  await waitForPiPState(app, url, false);
+}
+
 async function downloadScenario({ app, page, fixture }) {
   await page.locator('.start-input-field').waitFor();
   await navigate(page, `${fixture.baseUrl}/download.txt`);
@@ -219,7 +297,10 @@ async function main() {
   if (!selected || selected === 'download') {
     await runScenario('native download and completed file', downloadScenario);
   }
-  if (selected && !['browser', 'download'].includes(selected)) {
+  if (selected === 'pip') {
+    await runScenario('real video picture-in-picture through the toolbar and guest IPC', pipScenario);
+  }
+  if (selected && !['browser', 'download', 'pip'].includes(selected)) {
     throw new Error(`Unknown E2E_SCENARIO=${selected}`);
   }
 }

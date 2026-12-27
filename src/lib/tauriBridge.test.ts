@@ -5,6 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: listenMock }));
 
 import { createTauriBridge, installNativeBridge, isTauriRuntime } from './tauriBridge';
+import { DEFAULT_PERMISSION_DEFAULTS } from './permissions';
 
 describe('Tauri native bridge', () => {
   beforeEach(() => {
@@ -31,6 +32,8 @@ describe('Tauri native bridge', () => {
     expect(window.neogara?.kind).toBe('tauri');
     expect(window.neogara?.nativeWebviews).toBe(true);
     expect(window.neogara?.setAdBlocker).toBeUndefined();
+    expect(window.neogara?.togglePictureInPicture).toBeUndefined();
+    expect(window.neogara?.onPictureInPicture).toBeUndefined();
     expect(window.neogara?.clearIncognito).toBeDefined();
   });
 
@@ -43,6 +46,21 @@ describe('Tauri native bridge', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'minimize_window');
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'open_external', { url: 'https://example.com/' });
     expect(invokeMock).toHaveBeenNthCalledWith(3, 'save_text_file', { filename: 'bookmarks.json', content: '{}' });
+  });
+
+  it('forwards settings, permission capabilities and data cleanup commands', async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const bridge = createTauriBridge();
+    await bridge.setDefaultPermissions?.({ ...DEFAULT_PERMISSION_DEFAULTS });
+    await bridge.setPageZoom?.(1.25);
+    await bridge.setDownloadFolder?.('/tmp/files');
+    await bridge.chooseDownloadFolder?.();
+    await bridge.clearBrowsingData?.();
+    expect(invokeMock).toHaveBeenCalledWith('set_default_permissions', { permissions: DEFAULT_PERMISSION_DEFAULTS });
+    expect(invokeMock).toHaveBeenCalledWith('set_page_zoom', { factor: 1.25 });
+    expect(invokeMock).toHaveBeenCalledWith('set_download_folder', { folder: '/tmp/files' });
+    expect(invokeMock).toHaveBeenCalledWith('choose_download_folder');
+    expect(invokeMock).toHaveBeenCalledWith('clear_browsing_data');
   });
 
   it('creates native child webviews and forwards Rust events', async () => {

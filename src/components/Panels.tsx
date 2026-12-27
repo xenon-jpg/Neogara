@@ -300,7 +300,10 @@ interface SettingsPanelProps {
   onChange: (settings: Settings) => void;
   onClearData: () => void;
   onClearHistory: () => void;
+  onClearSiteData: () => void;
   onResetSettings: () => void;
+  onChooseDownloadFolder: () => void;
+  onResetDownloadFolder: () => void;
   onOpenDownloadsFolder: () => void;
   onOpenIncognito: () => void;
   onOpenPermissions: () => void;
@@ -317,7 +320,10 @@ export function SettingsPanel({
   onChange,
   onClearData,
   onClearHistory,
+  onClearSiteData,
   onResetSettings,
+  onChooseDownloadFolder,
+  onResetDownloadFolder,
   onOpenDownloadsFolder,
   onOpenIncognito,
   onOpenPermissions,
@@ -360,6 +366,17 @@ export function SettingsPanel({
           <SettingsGroup title="Поисковая система" description="Используется при вводе запроса в адресной строке">
             <div className="select-wrap"><select id="search-engine" aria-label="Поисковая система" value={settings.searchEngine} onChange={(event) => onChange({ ...settings, searchEngine: event.target.value as Settings['searchEngine'] })}>{Object.entries(SEARCH_ENGINES).map(([value, engine]) => <option value={value} key={value}>{engine.label}</option>)}</select></div>
           </SettingsGroup>
+          <SettingsGroup title="Домашняя страница" description="Кнопка «Домой» и адрес, который она открывает">
+            <div className="settings-toggles">
+              <SettingsToggle title="Показывать кнопку «Домой»" description="Открывает домашнюю страницу из панели инструментов" checked={settings.showHomeButton} onChange={(showHomeButton) => onChange({ ...settings, showHomeButton })} />
+            </div>
+            <label className="settings-field"><span>Адрес домашней страницы</span><input value={settings.homePageUrl} onChange={(event) => onChange({ ...settings, homePageUrl: event.target.value })} placeholder="Пусто — новая вкладка" aria-label="Адрес домашней страницы" spellCheck={false} /></label>
+            <p className="settings-note">Используйте полный HTTP(S) адрес или домен. Пустое поле открывает начальную страницу Neogara.</p>
+          </SettingsGroup>
+          <SettingsGroup title="Масштаб страниц" description="Размер содержимого во вкладках desktop-версии">
+            <div className="select-wrap"><select aria-label="Масштаб страниц" value={settings.pageZoom} disabled={!desktop} onChange={(event) => onChange({ ...settings, pageZoom: Number(event.target.value) })}>{[...new Set([0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2, 3, settings.pageZoom])].sort((a, b) => a - b).map((zoom) => <option value={zoom} key={zoom}>{Math.round(zoom * 100)}%</option>)}</select></div>
+            {!desktop && <p className="settings-note">Масштаб native webview доступен в desktop-версии.</p>}
+          </SettingsGroup>
         </>}
 
         {activeTab === 'privacy' && <>
@@ -391,12 +408,19 @@ export function SettingsPanel({
         </SettingsGroup>}
 
         {activeTab === 'data' && <>
-          <SettingsGroup title="Загрузки" description="Файлы сохраняются в системную папку «Загрузки»">
-            <div className="settings-actions"><button type="button" className="secondary-button" disabled={!desktop} onClick={onOpenDownloadsFolder}><FolderOpen size={15} /> Открыть папку загрузок</button></div>
-            {!desktop && <p className="settings-note">Открытие системной папки доступно в desktop-версии.</p>}
+          <SettingsGroup title="Папка загрузок" description="Выберите отдельную папку или используйте системную «Загрузки»">
+            <div className="settings-actions">
+              <button type="button" className="secondary-button" disabled={!desktop} onClick={onChooseDownloadFolder}><FolderOpen size={15} /> Выбрать папку</button>
+              <button type="button" className="secondary-button" disabled={!desktop || !settings.downloadFolder} onClick={onResetDownloadFolder}><RotateCcw size={15} /> Системная папка</button>
+              <button type="button" className="secondary-button" disabled={!desktop} onClick={onOpenDownloadsFolder}><FolderOpen size={15} /> Открыть папку загрузок</button>
+            </div>
+            <p className="settings-note">{settings.downloadFolder || 'Сейчас файлы сохраняются в системную папку «Загрузки».'}</p>
+            {!desktop && <p className="settings-note">Выбор и открытие папок доступны в desktop-версии.</p>}
           </SettingsGroup>
           <SettingsGroup title="Сброс и очистка" description="Управление настройками и локальными данными">
             <div className="settings-actions"><button type="button" className="secondary-button" onClick={onResetSettings}><RotateCcw size={15} /> Сбросить настройки</button><button type="button" className="danger-button" onClick={onClearData}><Trash2 size={15} /> Очистить историю и закладки</button></div>
+            <div className="settings-actions data-clear-actions"><button type="button" className="danger-button" disabled={!desktop} onClick={onClearSiteData}><Trash2 size={15} /> Очистить cookies, кэш и данные сайтов</button></div>
+            <p className="settings-note">Очистка native-данных не удаляет закладки и настройки. Текущая страница может сохранить данные в памяти до перезагрузки.</p>
           </SettingsGroup>
         </>}
 

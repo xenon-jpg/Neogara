@@ -5,6 +5,7 @@ import PermissionsPanel from './PermissionsPanel';
 import ReaderView from './ReaderView';
 import TabSearch from './TabSearch';
 import type { Bookmark, DownloadEntry, Tab } from '../types';
+import { DEFAULT_PERMISSION_DEFAULTS, SITE_PERMISSION_KEYS } from '../lib/permissions';
 
 const bookmark: Bookmark = { id: 'b', title: 'Example', url: 'https://example.com/', createdAt: 1, folderId: 'f' };
 const tab: Tab = { id: 't', title: 'Example', url: 'https://example.com/', loading: false, canGoBack: false, canGoForward: false, reloadToken: 0 };
@@ -26,7 +27,7 @@ describe('new browser panels', () => {
   });
 
   it('shows site permission choices and reader text', () => {
-    const permissions = renderToString(<PermissionsPanel currentUrl={tab.url} permissions={{ 'example.com': { camera: 'allow' } }} desktop onChange={() => {}} onRemove={() => {}} />);
+    const permissions = renderToString(<PermissionsPanel currentUrl={tab.url} permissions={{ 'example.com': { camera: 'allow' } }} defaultPermissions={{ ...DEFAULT_PERMISSION_DEFAULTS }} supportedPermissions={SITE_PERMISSION_KEYS} desktop onChange={() => {}} onDefaultChange={() => {}} onRemove={() => {}} />);
     expect(permissions).toContain('example.com');
     expect(permissions).toContain('Камера');
     const reader = renderToString(<ReaderView tab={tab} content={{ title: 'Article', url: tab.url!, blocks: [{ type: 'paragraph', text: 'Safe article text' }] }} loading={false} error={null} onClose={() => {}} onRetry={() => {}} onOpenExternal={() => {}} />);

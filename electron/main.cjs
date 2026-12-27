@@ -25,6 +25,11 @@ let incognitoAdBlocker;
 let adBlockerEnabled = true;
 let adBlockExceptions = [];
 let sitePermissions = {};
+let defaultSitePermissions = {};
+let downloadFolder = '';
+let pageZoom = 1;
+const registeredWebviews = new Set();
+const pictureInPictureTemplate = fs.readFileSync(path.join(__dirname, '../scripts/video-pip.js'), 'utf8');
 let permissionRendererReady = false;
 let autoUpdateController;
 const activeDownloads = new Map();
@@ -68,11 +73,26 @@ const FALLBACK_AD_BLOCK_FILTERS = [
 ].join('\n');
 
 const AD_BLOCK_CACHE_TTL = 24 * 60 * 60 * 1000;
+const PERMISSION_KEYS = [
+  'camera', 'microphone', 'notifications', 'geolocation', 'clipboardRead', 'clipboardWrite',
+  'displayCapture', 'midi', 'midiSysex', 'sensors', 'localFonts',
+  'windowManagement', 'pointerLock', 'fileSystemAccess',
+];
 const PERMISSION_LABELS = {
   camera: 'камеру',
   microphone: 'микрофон',
   notifications: 'уведомления',
   geolocation: 'геолокацию',
+  clipboardRead: 'буфер обмена',
+  clipboardWrite: 'запись в буфер обмена',
+  displayCapture: 'экран',
+  midi: 'MIDI-устройства',
+  midiSysex: 'системные сообщения MIDI',
+  sensors: 'датчики',
+  localFonts: 'локальные шрифты',
+  windowManagement: 'окна',
+  pointerLock: 'указатель',
+  fileSystemAccess: 'файловую систему',
   media: 'камеру и микрофон',
 };
 
@@ -103,15 +123,36 @@ function downloadSnapshot(item, id, type, error, incognito = false) {
   };
 }
 
+function downloadsDirectory() {
+  return downloadFolder || app.getPath('downloads');
+}
+
 function registerDownloadHandler(targetSession, incognito = false) {
   targetSession.on('will-download', (_event, item) => {
     // Electron 45 cancels the item when will-download calls preventDefault().
     // Setting the destination synchronously is enough to suppress the dialog.
     const id = randomUUID();
     const suggested = item.getFilename() || 'neogara-download';
-    const destination = path.join(app.getPath('downloads'), suggested);
+    const destination = path.join(downloadsDirectory(), suggested);
+    try {
+      fs.mkdirSync(downloadsDirectory(), { recursive: true });
+      item.setSavePath(destination);
+    } catch {
+      item.cancel();
+      sendDownload({
+        id,
+        type: 'finished',
+        url: item.getURL(),
+        filename: suggested,
+        state: 'interrupted',
+        receivedBytes: 0,
+        totalBytes: item.getTotalBytes(),
+        error: 'Не удалось сохранить файл в выбранной папке',
+        ...(incognito ? { incognito: true } : {}),
+      });
+      return;
+    }
     activeDownloads.set(id, { item, incognito });
-    item.setSavePath(destination);
     sendDownload(downloadSnapshot(item, id, 'started', undefined, incognito));
 
     item.on('updated', () => sendDownload(downloadSnapshot(item, id, 'updated', undefined, incognito)));
@@ -337,7 +378,7 @@ async function initializeAdBlocker() {
 }
 
 function permissionSite(webContentsValue, requestingOrigin, details) {
-  const value = details?.requestingUrl || details?.securityOrigin || requestingOrigin || webContentsValue?.getURL?.() || '';
+  const value = details?.securityOrigin || requestingOrigin || details?.requestingUrl || webContentsValue?.getURL?.() || '';
   try {
     return new URL(value).hostname.toLowerCase();
   } catch {
@@ -347,23 +388,46 @@ function permissionSite(webContentsValue, requestingOrigin, details) {
 
 function permissionKeys(permission, details) {
   if (permission === 'media') {
-    const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
+    const types = Array.isArray(details?.mediaTypes)
+      ? details.mediaTypes
+      : details?.mediaType ? [details.mediaType] : [];
     const keys = [];
     if (!types.length || types.includes('video')) keys.push('camera');
     if (!types.length || types.includes('audio')) keys.push('microphone');
     return keys;
   }
-  if (permission === 'videoCapture') return ['camera'];
-  if (permission === 'audioCapture') return ['microphone'];
-  if (permission === 'notifications') return ['notifications'];
-  if (permission === 'geolocation' || permission === 'geolocation-approximate') return ['geolocation'];
-  return [];
+  const mappings = {
+    videoCapture: ['camera'],
+    audioCapture: ['microphone'],
+    notifications: ['notifications'],
+    geolocation: ['geolocation'],
+    'geolocation-approximate': ['geolocation'],
+    'clipboard-read': ['clipboardRead'],
+    'clipboard-sanitized-write': ['clipboardWrite'],
+    'deprecated-sync-clipboard-read': ['clipboardRead'],
+    'display-capture': ['displayCapture'],
+    midi: ['midi'],
+    midiSysex: ['midiSysex'],
+    sensors: ['sensors'],
+    'local-fonts': ['localFonts'],
+    'window-management': ['windowManagement'],
+    pointerLock: ['pointerLock'],
+    fileSystem: ['fileSystemAccess'],
+  };
+  return mappings[permission] || [];
 }
 
 function permissionDecision(permission, details, site, privateSession) {
+  // These Chromium capabilities are normally granted without a site-permission
+  // prompt. Keep that behavior while unknown sensitive requests fail closed.
+  if (['fullscreen', 'automatic-fullscreen', 'mediaKeySystem'].includes(permission)) return 'allow';
   const keys = permissionKeys(permission, details);
-  if (!keys.length) return null;
-  const decisions = keys.map((key) => privateSession ? 'ask' : (sitePermissions[site]?.[key] || 'ask'));
+  // Unknown permissions must not be silently granted by a handler which only
+  // knows about a subset of Chromium's permission names. Ask before allowing.
+  if (!keys.length) return 'ask';
+  const decisions = keys.map((key) => privateSession
+    ? 'ask'
+    : (sitePermissions[site]?.[key] || defaultSitePermissions[key] || 'ask'));
   if (decisions.includes('deny')) return 'deny';
   if (decisions.every((decision) => decision === 'allow')) return 'allow';
   return 'ask';
@@ -378,14 +442,14 @@ function configurePermissionHandlers(targetSession, privateSession = false) {
   targetSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
     const site = permissionSite(contents, requestingOrigin, details);
     const decision = permissionDecision(permission, details, site, privateSession);
-    // Unknown permissions retain Chromium's default behavior.
-    return decision === null ? true : decision === 'allow';
+    // A check must fail closed while an ask/deny decision is pending.
+    return decision === 'allow';
   });
   targetSession.setPermissionRequestHandler((contents, permission, callback, details) => {
     const requestingOrigin = details?.requestingUrl || details?.securityOrigin || contents?.getURL?.() || '';
     const site = permissionSite(contents, requestingOrigin, details);
     const decision = permissionDecision(permission, details, site, privateSession);
-    if (decision === null || decision === 'allow') {
+    if (decision === 'allow') {
       callback(true);
       return;
     }
@@ -403,7 +467,7 @@ function configurePermissionHandlers(targetSession, privateSession = false) {
     const payload = {
       id,
       origin: site || requestingOrigin || 'этот сайт',
-      permission: keys.length === 1 ? keys[0] : 'media',
+      permission: keys.length === 1 ? keys[0] : keys.length > 1 ? 'media' : permission,
     };
     pendingPermissions.set(id, { callback, payload });
     if (permissionRendererReady) target.send('permission:request', payload);
@@ -468,6 +532,7 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    registeredWebviews.clear();
     permissionRendererReady = false;
     cancelPendingPermissions();
     void clearIncognitoData().catch(() => {});
@@ -481,6 +546,25 @@ app.whenReady().then(() => {
   // partition, so their cookies and site data are isolated from normal tabs.
   browserSession = session.fromPartition('persist:neogara');
   incognitoSession = session.fromPartition('neogara-incognito');
+  // Register from the main process so the sandboxed embedder preload does not
+  // need Node's path/url modules (removed from Electron 45 sandboxes).
+  for (const [target, id] of [
+    [browserSession, 'neogara-video-pip-normal'],
+    [incognitoSession, 'neogara-video-pip-incognito'],
+  ]) {
+    try {
+      target.registerPreloadScript({
+        id,
+        type: 'frame',
+        filePath: path.join(__dirname, 'guest-preload.cjs'),
+        matches: ['http://*/*', 'https://*/*'],
+      });
+    } catch (error) {
+      // The direct video API and its explicit result still work without the
+      // optional event-forwarding preload; never prevent the shell starting.
+      console.warn(`Neogara: could not register guest PiP preload for ${id}`, error);
+    }
+  }
   registerDownloadHandler(browserSession);
   registerDownloadHandler(incognitoSession, true);
   configurePermissionHandlers(browserSession);
@@ -520,26 +604,43 @@ ipcMain.handle('adblock:set-exceptions', (_event, value) => {
   return adBlockExceptions;
 });
 
-ipcMain.handle('permissions:set', (_event, value) => {
+function normalizePermissionChoices(value) {
+  const clean = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return clean;
+  for (const key of PERMISSION_KEYS) {
+    if (['ask', 'allow', 'deny'].includes(value[key])) clean[key] = value[key];
+  }
+  return clean;
+}
+
+function normalizePermissionSites(value) {
   const next = {};
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    for (const [site, rules] of Object.entries(value)) {
-      try {
-        const hostname = new URL(site.includes('://') ? site : `https://${site}`).hostname.toLowerCase();
-        if (!hostname || !rules || typeof rules !== 'object') continue;
-        const clean = {};
-        for (const key of ['camera', 'microphone', 'notifications', 'geolocation']) {
-          if (['ask', 'allow', 'deny'].includes(rules[key])) clean[key] = rules[key];
-        }
-        if (Object.keys(clean).length) next[hostname] = clean;
-      } catch {
-        // Ignore malformed permission entries.
-      }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return next;
+  for (const [site, rules] of Object.entries(value)) {
+    try {
+      const hostname = new URL(site.includes('://') ? site : `https://${site}`).hostname.toLowerCase();
+      if (!hostname) continue;
+      const clean = normalizePermissionChoices(rules);
+      if (Object.keys(clean).length) next[hostname] = clean;
+    } catch {
+      // Ignore malformed permission entries.
     }
   }
-  sitePermissions = next;
+  return next;
+}
+
+ipcMain.handle('permissions:set', (_event, value) => {
+  sitePermissions = normalizePermissionSites(value);
   return sitePermissions;
 });
+
+ipcMain.handle('permissions:defaults:set', (_event, value) => {
+  const clean = normalizePermissionChoices(value);
+  defaultSitePermissions = { ...Object.fromEntries(PERMISSION_KEYS.map((key) => [key, 'ask'])), ...clean };
+  return defaultSitePermissions;
+});
+
+ipcMain.handle('permissions:capabilities', () => [...PERMISSION_KEYS]);
 
 ipcMain.handle('permissions:ready', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -551,7 +652,8 @@ ipcMain.handle('permissions:ready', () => {
   return true;
 });
 
-ipcMain.handle('permissions:respond', (_event, id, allowed) => {
+ipcMain.handle('permissions:respond', (event, id, allowed) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return false;
   if (typeof id !== 'string' || typeof allowed !== 'boolean') return false;
   const pending = pendingPermissions.get(id);
   if (!pending) return false;
@@ -588,9 +690,46 @@ ipcMain.handle('webview:reader', async (_event, webContentsId) => {
   return result;
 });
 
+ipcMain.handle('webview:picture-in-picture', async (event, webContentsId) => {
+  // Only the embedder may ask a registered guest to toggle PiP. In particular,
+  // do not execute this script in Neogara's own privileged renderer.
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+    throw new Error('Picture-in-picture доступно только из главного окна Neogara');
+  }
+  if (typeof webContentsId !== 'number' || !registeredWebviews.has(webContentsId)) {
+    throw new Error('Вкладка еще не готова для picture-in-picture');
+  }
+  const contents = webContents.fromId(webContentsId);
+  if (!contents || contents.isDestroyed()) throw new Error('Вкладка уже закрыта');
+  const result = await contents.executeJavaScript(`(${pictureInPictureTemplate})`, true);
+  if (!result || typeof result.ok !== 'boolean' || typeof result.active !== 'boolean') {
+    throw new Error('Не удалось получить результат picture-in-picture');
+  }
+  if (!result.ok) throw new Error(result.error || 'Не удалось изменить picture-in-picture');
+  return { active: result.active };
+});
+
+ipcMain.on('neogara:pip-state', (event, payload) => {
+  const contentsId = event.sender.id;
+  // Guest preloads can send state events, but only registered webview guests
+  // may update Neogara's toolbar. Never forward events from the embedder.
+  if (!registeredWebviews.has(contentsId) || !payload || typeof payload.active !== 'boolean') return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('neogara:pip-state', { webContentsId: contentsId, active: payload.active });
+});
+
 ipcMain.handle('webview:register', (event, webContentsId) => {
   const contents = webContents.fromId(webContentsId);
   if (!contents || contents.isDestroyed()) return;
+  registeredWebviews.add(webContentsId);
+  contents.setZoomMode('isolated');
+  contents.setZoomFactor(pageZoom);
+  contents.once('destroyed', () => {
+    registeredWebviews.delete(webContentsId);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('neogara:pip-state', { webContentsId, active: false });
+    }
+  });
 
   // A webview guest has its own webContents. Intercept window.open there and
   // ask the embedder to create a Neogara tab instead of a separate OS window.
@@ -639,4 +778,56 @@ ipcMain.handle('shell:save-text', async (_event, payload) => {
   return true;
 });
 
-ipcMain.handle('downloads:open-folder', () => shell.openPath(app.getPath('downloads')));
+ipcMain.handle('page-zoom:set', (_event, value) => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.5 || value > 3) {
+    throw new Error('Масштаб должен быть от 50% до 300%');
+  }
+  pageZoom = value;
+  for (const id of registeredWebviews) {
+    const contents = webContents.fromId(id);
+    if (!contents || contents.isDestroyed()) {
+      registeredWebviews.delete(id);
+      continue;
+    }
+    contents.setZoomMode('isolated');
+    contents.setZoomFactor(value);
+  }
+});
+
+ipcMain.handle('downloads:set-folder', (_event, value) => {
+  if (value === '') {
+    downloadFolder = '';
+    return downloadsDirectory();
+  }
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Некорректная папка загрузок');
+  const directory = path.resolve(value);
+  const stat = fs.statSync(directory);
+  if (!stat.isDirectory()) throw new Error('Выбранный путь не является папкой');
+  downloadFolder = directory;
+  return downloadFolder;
+});
+
+ipcMain.handle('downloads:choose-folder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    defaultPath: downloadsDirectory(),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
+});
+
+ipcMain.handle('browsing-data:clear', async () => {
+  if (!browserSession) return;
+  await Promise.all([
+    browserSession.clearStorageData({
+      storages: ['cookies', 'filesystem', 'indexdb', 'localstorage', 'shadercache', 'serviceworkers', 'cachestorage'],
+    }),
+    browserSession.clearCache(),
+    browserSession.clearAuthCache(),
+  ]);
+});
+
+ipcMain.handle('downloads:open-folder', async () => {
+  fs.mkdirSync(downloadsDirectory(), { recursive: true });
+  const result = await shell.openPath(downloadsDirectory());
+  if (result) throw new Error(result);
+});

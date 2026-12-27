@@ -70,6 +70,9 @@ pub struct BrowserState {
     tabs: Mutex<HashMap<String, TabRecord>>,
     downloads: Mutex<HashMap<String, DownloadRecord>>,
     permissions: Mutex<HashMap<String, HashMap<String, String>>>,
+    default_permissions: Mutex<HashMap<String, String>>,
+    download_dir: Mutex<PathBuf>,
+    page_zoom: Mutex<f64>,
     normal_data_dir: PathBuf,
     incognito_data_dir: PathBuf,
 }
@@ -89,14 +92,28 @@ impl BrowserState {
             .app_cache_dir()
             .map_err(native_error)?
             .join(format!("neogara-incognito-{}", std::process::id()));
+        let download_dir = app.path().download_dir().map_err(native_error)?;
         std::fs::create_dir_all(&normal_data_dir).map_err(native_error)?;
         Ok(Self {
             tabs: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
             permissions: Mutex::new(HashMap::new()),
+            default_permissions: Mutex::new(HashMap::new()),
+            download_dir: Mutex::new(download_dir),
+            page_zoom: Mutex::new(1.0),
             normal_data_dir,
             incognito_data_dir,
         })
+    }
+}
+
+impl BrowserState {
+    pub(crate) fn download_directory(&self) -> PathBuf {
+        self.download_dir.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    }
+
+    pub(crate) fn set_download_directory(&self, directory: PathBuf) {
+        *self.download_dir.lock().unwrap_or_else(|error| error.into_inner()) = directory;
     }
 }
 
@@ -238,22 +255,66 @@ fn permission_response(app: &AppHandle, label: &str, kind: PermissionKind) -> Pe
         return PermissionResponse::Deny;
     }
     let site = hostname(&url);
-    let permissions = state
-        .permissions
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
     let key = match kind {
         PermissionKind::Camera => "camera",
         PermissionKind::Microphone => "microphone",
         PermissionKind::Notifications => "notifications",
         PermissionKind::Geolocation => "geolocation",
+        PermissionKind::ClipboardRead => "clipboardRead",
+        PermissionKind::DisplayCapture => "displayCapture",
+        // Tauri exposes MIDI system-exclusive access, not the ordinary MIDI
+        // device permission, through this variant.
+        PermissionKind::Midi => "midiSysex",
+        PermissionKind::Sensors => "sensors",
+        PermissionKind::LocalFonts => "localFonts",
+        PermissionKind::WindowManagement => "windowManagement",
+        PermissionKind::PointerLock => "pointerLock",
+        PermissionKind::FileSystemAccess => "fileSystemAccess",
         _ => return PermissionResponse::Default,
     };
-    match permissions.get(&site).and_then(|rules| rules.get(key)).map(String::as_str) {
+    let permissions = state
+        .permissions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let defaults = state
+        .default_permissions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let choice = permissions
+        .get(&site)
+        .and_then(|rules| rules.get(key))
+        .or_else(|| defaults.get(key))
+        .map(String::as_str);
+    match choice {
         Some("allow") => PermissionResponse::Allow,
         Some("deny") => PermissionResponse::Deny,
         _ => PermissionResponse::Default,
     }
+}
+
+fn normalize_permission_choices(value: HashMap<String, String>) -> HashMap<String, String> {
+    value
+        .into_iter()
+        .filter(|(key, choice)| {
+            matches!(
+                key.as_str(),
+                "camera"
+                    | "microphone"
+                    | "notifications"
+                    | "geolocation"
+                    | "clipboardRead"
+                    | "clipboardWrite"
+                    | "displayCapture"
+                    | "midi"
+                    | "midiSysex"
+                    | "sensors"
+                    | "localFonts"
+                    | "windowManagement"
+                    | "pointerLock"
+                    | "fileSystemAccess"
+            ) && matches!(choice.as_str(), "ask" | "allow" | "deny")
+        })
+        .collect()
 }
 
 fn normalize_permissions(
@@ -275,13 +336,7 @@ fn normalize_permissions(
         if host.is_empty() {
             continue;
         }
-        let clean: HashMap<String, String> = rules
-            .into_iter()
-            .filter(|(key, choice)| {
-                matches!(key.as_str(), "camera" | "microphone" | "notifications" | "geolocation")
-                    && matches!(choice.as_str(), "ask" | "allow" | "deny")
-            })
-            .collect();
+        let clean = normalize_permission_choices(rules);
         if !clean.is_empty() {
             result.insert(host, clean);
         }
@@ -476,10 +531,11 @@ pub async fn create_browser_webview(
         .on_download(move |_webview, event| {
             match event {
                 DownloadEvent::Requested { url, destination } => {
-                    let directory = match download_app.path().download_dir() {
-                        Ok(directory) => directory,
-                        Err(_) => return false,
-                    };
+                    let directory = download_app.state::<BrowserState>().download_directory();
+                    if let Err(error) = std::fs::create_dir_all(&directory) {
+                        eprintln!("Neogara: could not create downloads directory: {error}");
+                        return false;
+                    }
                     let filename = download_filename(&url);
                     let path = unique_download_path(&directory, &filename);
                     let incognito = {
@@ -580,6 +636,17 @@ pub async fn create_browser_webview(
     );
     match result {
         Ok(webview) => {
+            // Read at attachment time so a zoom command racing webview creation
+            // cannot leave this tab at the old value.
+            let page_zoom = *app
+                .state::<BrowserState>()
+                .page_zoom
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            // A platform which cannot zoom still gets a usable webview.
+            if let Err(error) = webview.set_zoom(page_zoom) {
+                eprintln!("Neogara: could not apply page zoom: {error}");
+            }
             let visibility = if active {
                 webview.show().and_then(|()| webview.set_focus())
             } else {
@@ -721,6 +788,26 @@ pub async fn go_forward_browser_webview(app: AppHandle, label: String) -> Result
 }
 
 #[tauri::command]
+pub fn permission_capabilities() -> Vec<String> {
+    let mut keys = vec!["camera", "microphone", "displayCapture"];
+    match std::env::consts::OS {
+        "windows" => keys.extend([
+            "notifications",
+            "geolocation",
+            "clipboardRead",
+            "midiSysex",
+            "sensors",
+            "localFonts",
+            "windowManagement",
+            "fileSystemAccess",
+        ]),
+        "linux" => keys.extend(["notifications", "geolocation", "pointerLock"]),
+        _ => {}
+    }
+    keys.into_iter().map(str::to_string).collect()
+}
+
+#[tauri::command]
 pub async fn set_site_permissions(
     app: AppHandle,
     permissions: HashMap<String, HashMap<String, String>>,
@@ -732,6 +819,62 @@ pub async fn set_site_permissions(
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = clean.clone();
     Ok(clean)
+}
+
+#[tauri::command]
+pub async fn set_default_permissions(
+    app: AppHandle,
+    permissions: HashMap<String, String>,
+) -> Result<HashMap<String, String>, String> {
+    let clean = normalize_permission_choices(permissions);
+    *app
+        .state::<BrowserState>()
+        .default_permissions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = clean.clone();
+    Ok(clean)
+}
+
+#[tauri::command]
+pub async fn set_page_zoom(app: AppHandle, factor: f64) -> Result<(), String> {
+    if !factor.is_finite() || !(0.5..=3.0).contains(&factor) {
+        return Err("Масштаб должен быть от 50% до 300%".to_string());
+    }
+    *app
+        .state::<BrowserState>()
+        .page_zoom
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = factor;
+    let labels: Vec<String> = app
+        .state::<BrowserState>()
+        .tabs
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .keys()
+        .cloned()
+        .collect();
+    for label in labels {
+        if let Some(webview) = app.get_webview(&label) {
+            webview.set_zoom(factor).map_err(native_error)?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_download_folder(app: AppHandle, folder: String) -> Result<String, String> {
+    let directory = if folder.is_empty() {
+        app.path().download_dir().map_err(native_error)?
+    } else {
+        let path = PathBuf::from(folder);
+        let canonical = path.canonicalize().map_err(native_error)?;
+        if !canonical.is_dir() {
+            return Err("Выбранный путь не является папкой".to_string());
+        }
+        canonical
+    };
+    app.state::<BrowserState>().set_download_directory(directory.clone());
+    Ok(directory.to_string_lossy().into_owned())
 }
 
 fn parse_reader_result(result: String) -> Result<serde_json::Value, String> {
@@ -784,6 +927,54 @@ pub async fn reader_content(app: AppHandle, label: String) -> Result<serde_json:
 }
 
 #[tauri::command]
+pub async fn clear_browsing_data(app: AppHandle) -> Result<(), String> {
+    let (labels, directory) = {
+        let state = app.state::<BrowserState>();
+        let labels: Vec<String> = state
+            .tabs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .filter(|(_, record)| !record.incognito)
+            .map(|(label, _)| label.clone())
+            .collect();
+        (labels, state.normal_data_dir.clone())
+    };
+    let mut first_error = None;
+    let mut cleared = false;
+    for label in &labels {
+        if let Some(webview) = app.get_webview(label) {
+            cleared = true;
+            if let Err(error) = webview.clear_all_browsing_data() {
+                if first_error.is_none() {
+                    first_error = Some(native_error(error));
+                }
+            }
+        }
+    }
+    if labels.is_empty() {
+        // There is no webview through which Tauri can clear an idle profile.
+        // With no normal tab using it, replacing the directory is safe.
+        match std::fs::remove_dir_all(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(native_error(error)),
+        }
+        std::fs::create_dir_all(&directory).map_err(native_error)?;
+    } else if !cleared && first_error.is_none() {
+        first_error = Some("Native webview ещё не готова к очистке данных".to_string());
+    }
+    if cleared {
+        // The native deletion is asynchronous on every platform.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn clear_incognito(app: AppHandle) -> Result<(), String> {
     let (webviews, directory) = {
         let state = app.state::<BrowserState>();
@@ -831,7 +1022,7 @@ pub async fn clear_incognito(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{download_filename, normalize_permissions, valid_label};
+    use super::{download_filename, normalize_permission_choices, normalize_permissions, valid_label};
     use std::collections::HashMap;
     use url::Url;
 
@@ -856,5 +1047,17 @@ mod tests {
         let result = normalize_permissions(input);
         assert_eq!(result["example.com"]["camera"], "allow");
         assert!(!result["example.com"].contains_key("microphone"));
+    }
+
+    #[test]
+    fn advanced_permission_choices_are_whitelisted() {
+        let result = normalize_permission_choices(HashMap::from([
+            ("clipboardWrite".to_string(), "deny".to_string()),
+            ("displayCapture".to_string(), "allow".to_string()),
+            ("unknown".to_string(), "allow".to_string()),
+        ]));
+        assert_eq!(result["clipboardWrite"], "deny");
+        assert_eq!(result["displayCapture"], "allow");
+        assert!(!result.contains_key("unknown"));
     }
 }

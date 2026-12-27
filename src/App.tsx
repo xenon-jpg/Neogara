@@ -10,9 +10,11 @@ import {
   EyeOff,
   Globe2,
   History,
+  Home,
   Lock,
   Minus,
   Pin,
+  PictureInPicture2,
   Plus,
   RotateCw,
   Search,
@@ -45,8 +47,12 @@ import {
   makeId,
   resolveAddress,
 } from './lib/browser';
-import { normalizeSitePermissions } from './lib/permissions';
-import { createDefaultSettings, normalizeSettings } from './lib/settings';
+import {
+  SITE_PERMISSION_KEYS,
+  normalizeSitePermissions,
+  permissionPromptLabel,
+} from './lib/permissions';
+import { createDefaultSettings, normalizeHomePageUrl, normalizeSettings } from './lib/settings';
 import { SHORTCUT_ACTIONS, matchesShortcut, shortcutLabel } from './lib/shortcuts';
 import { normalizeTabGroups, orderTabs } from './lib/tabs';
 import { TauriWebviewHandle } from './lib/tauriWebview';
@@ -58,6 +64,7 @@ import type {
   NativeWebviewBounds,
   NeogaraDownloadEvent,
   NeogaraOpenWindowEvent,
+  NeogaraPictureInPictureEvent,
   NeogaraTabEvent,
   NeogaraViewId,
   Panel,
@@ -539,6 +546,7 @@ export default function App() {
   const [bookmarkFolders, setBookmarkFolders] = useState<BookmarkFolder[]>(() => normalizeBookmarkFolders(readStorage('neogara.bookmarkFolders', [])));
   const [tabGroups, setTabGroups] = useState<TabGroup[]>(() => normalizeTabGroups(readStorage('neogara.tabGroups', [])));
   const [sitePermissions, setSitePermissions] = useState<SitePermissionMap>(() => normalizeSitePermissions(readStorage('neogara.permissions', {})));
+  const [supportedPermissions, setSupportedPermissions] = useState<SitePermissionKey[]>([]);
   const [downloads, setDownloads] = useState<DownloadEntry[]>([]);
   const [panel, setPanel] = useState<Panel>(null);
   const [tabSearchOpen, setTabSearchOpen] = useState(false);
@@ -548,6 +556,7 @@ export default function App() {
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [pipTabIds, setPipTabIds] = useState<string[]>([]);
   const webviewRefs = useRef(new Map<string, BrowserView>());
   const addressRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -573,6 +582,27 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), 3200);
   }, []);
 
+  useEffect(() => {
+    if (nativeKind !== 'electron') return;
+    return window.neogara?.onPictureInPicture?.((event: NeogaraPictureInPictureEvent) => {
+      let tabId: string | null = null;
+      for (const [id, view] of webviewRefs.current) {
+        try {
+          if (view.getWebContentsId() === event.webContentsId) {
+            tabId = id;
+            break;
+          }
+        } catch {
+          // The guest may already have been destroyed.
+        }
+      }
+      if (!tabId) return;
+      setPipTabIds((current) => event.active
+        ? (current.includes(tabId) ? current : [...current, tabId])
+        : current.filter((item) => item !== tabId));
+    });
+  }, [nativeKind]);
+
   const updateTab = useCallback((id: string, patch: Partial<Tab>) => {
     setTabs((current) => current.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
   }, []);
@@ -581,6 +611,39 @@ export default function App() {
     if (element) webviewRefs.current.set(id, element);
     else webviewRefs.current.delete(id);
   }, []);
+
+  const togglePictureInPicture = useCallback(async () => {
+    const targetId = activeTabId;
+    const bridge = window.neogara;
+    if (nativeKind === 'tauri') {
+      notify('Picture-in-picture пока не поддерживается в Tauri-версии');
+      return;
+    }
+    if (nativeKind !== 'electron' || !bridge?.togglePictureInPicture) {
+      notify('Picture-in-picture доступно в desktop-версии');
+      return;
+    }
+    const view = webviewRefs.current.get(targetId);
+    let contentsId: NeogaraViewId | undefined;
+    try {
+      contentsId = view?.getWebContentsId();
+    } catch {
+      // The guest may have been destroyed while the toolbar was rendered.
+    }
+    if (typeof contentsId !== 'number') {
+      notify('Вкладка еще не готова для picture-in-picture');
+      return;
+    }
+    try {
+      const result = await bridge.togglePictureInPicture(contentsId);
+      setPipTabIds((current) => result.active
+        ? (current.includes(targetId) ? current : [...current, targetId])
+        : current.filter((item) => item !== targetId));
+      notify(result.active ? 'Видео открыто в picture-in-picture' : 'Видео возвращено в вкладку');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Не удалось изменить picture-in-picture');
+    }
+  }, [activeTabId, nativeKind, notify]);
 
   const recordVisit = useCallback((url: string, title?: string, incognito = false) => {
     if (incognito || !settings.saveHistory || !isWebUrl(url)) return;
@@ -717,6 +780,7 @@ export default function App() {
       if (id === activeTabId) setActiveTabId(remaining[Math.max(0, index - 1)].id);
     }
     webviewRefs.current.delete(id);
+    setPipTabIds((current) => current.filter((item) => item !== id));
     setTabMenu((current) => current?.tabId === id ? null : current);
     if (id === activeTabId) {
       readerRequestRef.current += 1;
@@ -748,15 +812,25 @@ export default function App() {
     else updateTab(activeTabId, { reloadToken: activeTab.reloadToken + 1, loading: true, error: undefined });
   }, [activeTab, activeTabId, updateTab]);
 
-  const goHome = useCallback(() => {
-    updateTab(activeTabId, { url: null, title: '', loading: false, error: undefined, canGoBack: false, canGoForward: false, favicon: undefined, readingMode: false });
-    setAddress('');
-    setPanel(null);
-    readerRequestRef.current += 1;
-    setReaderContent(null);
-    setReaderError(null);
-    setReaderLoading(false);
-  }, [activeTabId, updateTab]);
+  const openHome = useCallback(() => {
+    const configured = settings.homePageUrl.trim();
+    if (!configured) {
+      updateTab(activeTabId, { url: null, title: '', loading: false, error: undefined, canGoBack: false, canGoForward: false, favicon: undefined, readingMode: false });
+      setAddress('');
+      setPanel(null);
+      readerRequestRef.current += 1;
+      setReaderContent(null);
+      setReaderError(null);
+      setReaderLoading(false);
+      return;
+    }
+    const home = normalizeHomePageUrl(configured);
+    if (!home) {
+      notify('Укажите корректный HTTP(S) адрес домашней страницы');
+      return;
+    }
+    navigate(home);
+  }, [activeTabId, navigate, notify, settings.homePageUrl, updateTab]);
 
   const toggleBookmark = useCallback(() => {
     if (activeTab?.incognito) {
@@ -857,8 +931,23 @@ export default function App() {
     setDownloads((current) => current.filter((download) => download.id !== id));
   }, []);
 
-  const updateSitePermission = useCallback((site: string, key: SitePermissionKey, choice: PermissionChoice) => {
-    setSitePermissions((current) => ({ ...current, [site]: { ...current[site], [key]: choice } }));
+  const updateSitePermission = useCallback((site: string, key: SitePermissionKey, choice: PermissionChoice | 'inherit') => {
+    setSitePermissions((current) => {
+      const rules = { ...current[site] };
+      if (choice === 'inherit') delete rules[key];
+      else rules[key] = choice;
+      const next = { ...current };
+      if (Object.keys(rules).length) next[site] = rules;
+      else delete next[site];
+      return next;
+    });
+  }, []);
+
+  const updateDefaultPermission = useCallback((key: SitePermissionKey, choice: PermissionChoice) => {
+    setSettings((current) => ({
+      ...current,
+      defaultPermissions: { ...current.defaultPermissions, [key]: choice },
+    }));
   }, []);
 
   const removeSitePermissions = useCallback((site: string) => {
@@ -911,9 +1000,31 @@ export default function App() {
   }, []);
 
   const openDownloadsFolder = useCallback(async () => {
-    if (window.neogara) await window.neogara.openDownloadsFolder();
-    else notify('Папку загрузок можно открыть в desktop-версии Neogara');
+    if (window.neogara) {
+      try {
+        await window.neogara.openDownloadsFolder();
+      } catch {
+        notify('Не удалось открыть папку загрузок');
+      }
+    } else notify('Папку загрузок можно открыть в desktop-версии Neogara');
   }, [notify]);
+
+  const chooseDownloadFolder = useCallback(async () => {
+    if (!window.neogara?.chooseDownloadFolder) {
+      notify('Выбор папки загрузок доступен в desktop-версии');
+      return;
+    }
+    try {
+      const selected = await window.neogara.chooseDownloadFolder();
+      if (selected) setSettings((current) => ({ ...current, downloadFolder: selected }));
+    } catch {
+      notify('Не удалось выбрать папку загрузок');
+    }
+  }, [notify]);
+
+  const resetDownloadFolder = useCallback(() => {
+    setSettings((current) => ({ ...current, downloadFolder: '' }));
+  }, []);
 
   const clearHistory = useCallback(() => {
     if (!window.confirm('Очистить всю историю? Это действие нельзя отменить.')) return;
@@ -933,6 +1044,20 @@ export default function App() {
     removeStorage('neogara.bookmarks');
     removeStorage('neogara.bookmarkFolders');
     notify('История, закладки и папки очищены');
+  }, [notify]);
+
+  const clearSiteData = useCallback(async () => {
+    if (!window.neogara?.clearBrowsingData) {
+      notify('Очистка native-данных доступна в desktop-версии');
+      return;
+    }
+    if (!window.confirm('Очистить cookies, кэш и данные сайтов во всех обычных вкладках? Закладки и настройки останутся.')) return;
+    try {
+      await window.neogara.clearBrowsingData();
+      notify('Данные сайтов и кэш очищены');
+    } catch {
+      notify('Не удалось очистить данные сайтов');
+    }
   }, [notify]);
 
   const resetSettings = useCallback(() => {
@@ -955,6 +1080,43 @@ export default function App() {
       notify('Не удалось сохранить разрешения сайтов');
     });
   }, [notify, sitePermissions]);
+  useEffect(() => {
+    if (!window.neogara?.setDefaultPermissions) return;
+    void window.neogara.setDefaultPermissions(settings.defaultPermissions).catch(() => {
+      notify('Не удалось сохранить разрешения по умолчанию');
+    });
+  }, [notify, settings.defaultPermissions]);
+  useEffect(() => {
+    if (!window.neogara?.setPageZoom) return;
+    void window.neogara.setPageZoom(settings.pageZoom).catch(() => {
+      notify('Не удалось изменить масштаб страниц');
+    });
+  }, [notify, settings.pageZoom]);
+  useEffect(() => {
+    if (!window.neogara?.setDownloadFolder) return;
+    void window.neogara.setDownloadFolder(settings.downloadFolder).catch(() => {
+      notify('Не удалось сохранить папку загрузок');
+    });
+  }, [notify, settings.downloadFolder]);
+  useEffect(() => {
+    let mounted = true;
+    const bridge = window.neogara;
+    if (!bridge || !isDesktop()) {
+      setSupportedPermissions([]);
+      return () => { mounted = false; };
+    }
+    // Electron can answer immediately; Tauri asks Rust which PermissionKind
+    // variants its platform backend actually supports.
+    setSupportedPermissions(nativeKind === 'electron' ? SITE_PERMISSION_KEYS : []);
+    if (bridge.getPermissionCapabilities) {
+      void bridge.getPermissionCapabilities().then((keys) => {
+        if (mounted) setSupportedPermissions(keys);
+      }).catch(() => {
+        if (mounted) setSupportedPermissions([]);
+      });
+    }
+    return () => { mounted = false; };
+  }, [nativeKind]);
   useEffect(() => {
     writeStorage('neogara.settings', settings);
   }, [settings]);
@@ -1012,8 +1174,8 @@ export default function App() {
     const removeListener = window.neogara.onPermissionRequest((event) => {
       if (promptedPermissionsRef.current.has(event.id)) return;
       promptedPermissionsRef.current.add(event.id);
-      const labels: Record<string, string> = { camera: 'камеру', microphone: 'микрофон', notifications: 'уведомления', geolocation: 'геолокацию', media: 'камеру и микрофон' };
-      const allowed = window.confirm(`Разрешить ${labels[event.permission] || event.permission} для ${event.origin}?`);
+      const label = event.permission === 'media' ? 'камеру и микрофон' : permissionPromptLabel(event.permission);
+      const allowed = window.confirm(`Разрешить ${label} для ${event.origin}?`);
       const response = window.neogara?.respondToPermission?.(event.id, allowed);
       void Promise.resolve(response).catch(() => notify('Не удалось ответить на запрос разрешения')).finally(() => promptedPermissionsRef.current.delete(event.id));
     });
@@ -1125,6 +1287,7 @@ export default function App() {
 
         <div className="toolbar">
           <div className="toolbar-nav">
+            {settings.showHomeButton && <IconButton label="Домашняя страница" onClick={openHome}><Home size={17} /></IconButton>}
             <IconButton label={`Назад (${shortcutLabel(settings.shortcuts.back)})`} onClick={goBack} disabled={!activeTab?.canGoBack && isDesktop()}><ArrowLeft size={18} /></IconButton>
             <IconButton label={`Вперёд (${shortcutLabel(settings.shortcuts.forward)})`} onClick={goForward} disabled={!activeTab?.canGoForward && isDesktop()}><ArrowRight size={18} /></IconButton>
             <IconButton label={`Обновить (${shortcutLabel(settings.shortcuts.reload)})`} onClick={reload} disabled={!activeTab?.url}><RotateCw size={17} className={activeTab?.loading ? 'spinning' : ''} /></IconButton>
@@ -1156,6 +1319,17 @@ export default function App() {
               className="bookmark-button"
             ><Star size={18} fill={isBookmarked ? 'currentColor' : 'none'} /></IconButton>
             <IconButton label={activeTab?.readingMode ? 'Выйти из режима чтения' : 'Режим чтения'} onClick={toggleReader} active={activeTab?.readingMode} disabled={!activeTab?.url} className="reader-button"><BookOpen size={18} /></IconButton>
+            <IconButton
+              label={nativeKind === 'tauri'
+                ? 'Picture-in-picture недоступен в Tauri-версии'
+                : activeTab && pipTabIds.includes(activeTab.id)
+                  ? 'Вернуть видео в вкладку'
+                  : 'Открыть видео в picture-in-picture'}
+              onClick={() => void togglePictureInPicture()}
+              active={Boolean(activeTab && pipTabIds.includes(activeTab.id))}
+              disabled={!isDesktop() || !activeTab?.url}
+              className="pip-button"
+            ><PictureInPicture2 size={18} /></IconButton>
             <IconButton label="Разрешения сайтов" onClick={openPermissions} active={panel === 'permissions'} className="permissions-button"><ShieldCheck size={18} /></IconButton>
             <span className="toolbar-divider" />
             <IconButton label={`История (${shortcutLabel(settings.shortcuts.history)})`} onClick={() => setPanel(panel === 'history' ? null : 'history')} active={panel === 'history'}><History size={18} /></IconButton>
@@ -1238,7 +1412,7 @@ export default function App() {
               onMoveBookmark={moveBookmark}
             />}
             {panel === 'downloads' && <DownloadsPanel downloads={downloads} onOpenFolder={openDownloadsFolder} onControl={controlDownload} onRemove={removeDownload} desktop={isDesktop() && Boolean(window.neogara?.controlDownload)} />}
-            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} desktop={isDesktop()} nativeKind={nativeKind} onChange={updateSitePermission} onRemove={removeSitePermissions} />}
+            {panel === 'permissions' && <PermissionsPanel currentUrl={activeTab?.url || null} permissions={sitePermissions} defaultPermissions={settings.defaultPermissions} supportedPermissions={supportedPermissions} desktop={isDesktop()} nativeKind={nativeKind} onChange={updateSitePermission} onDefaultChange={updateDefaultPermission} onRemove={removeSitePermissions} />}
           </aside>
         </div>
       )}
@@ -1252,7 +1426,10 @@ export default function App() {
               onChange={setSettings}
               onClearData={clearData}
               onClearHistory={clearHistory}
+              onClearSiteData={clearSiteData}
               onResetSettings={resetSettings}
+              onChooseDownloadFolder={chooseDownloadFolder}
+              onResetDownloadFolder={resetDownloadFolder}
               onOpenDownloadsFolder={openDownloadsFolder}
               onOpenIncognito={openIncognitoTab}
               onOpenPermissions={openPermissions}
