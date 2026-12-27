@@ -30,20 +30,157 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Build frontend
         run: npm run build
+      - name: Check Electron updater signing key
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          ELECTRON_BUILDER_UPDATE_SIGN_KEY: ${{ secrets.ELECTRON_BUILDER_UPDATE_SIGN_KEY }}
+        run: |
+          if [ -z "$ELECTRON_BUILDER_UPDATE_SIGN_KEY" ]; then
+            echo "::error::ELECTRON_BUILDER_UPDATE_SIGN_KEY is required for a signed update release"
+            exit 1
+          fi
       - name: Build NSIS installer
+        env:
+          ELECTRON_BUILDER_UPDATE_SIGN_KEY: ${{ secrets.ELECTRON_BUILDER_UPDATE_SIGN_KEY }}
         run: npm run dist:win
-      - name: Upload installer artifact
+      - name: Verify signed Electron update metadata
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          ELECTRON_BUILDER_UPDATE_SIGN_KEY: ${{ secrets.ELECTRON_BUILDER_UPDATE_SIGN_KEY }}
+          VERIFY_CONFIG: ${{ runner.temp }}/neogara-electron-update-verify.json
+        run: |
+          set -euo pipefail
+          test -f release/latest.yml
+          grep -Eq '^(signature|signatures):' release/latest.yml
+          find release -maxdepth 1 -type f -name '*.blockmap' -print -quit | grep -q .
+          # Derive only the public trust key in memory. The private key remains
+          # in the Actions secret and is never written to the workspace.
+          node <<'NODE'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const privateKey = crypto.createPrivateKey(
+            Buffer.from(process.env.ELECTRON_BUILDER_UPDATE_SIGN_KEY, 'base64'),
+          );
+          const publicKey = crypto.createPublicKey(privateKey).export({
+            type: 'spki',
+            format: 'pem',
+          }).toString();
+          const yaml = require('js-yaml');
+          const updateConfigPath = 'release/win-unpacked/resources/app-update.yml';
+          if (!fs.existsSync(updateConfigPath)) {
+            throw new Error(`Missing ${updateConfigPath}; the installed app would have no update feed`);
+          }
+          const updateConfig = yaml.load(fs.readFileSync(updateConfigPath, 'utf8'));
+          if (updateConfig?.provider !== 'github' || updateConfig?.owner !== 'xenon-jpg' || updateConfig?.repo !== 'Neogara' || updateConfig?.private !== true) {
+            throw new Error('app-update.yml does not select the private GitHub provider');
+          }
+          if (updateConfig?.verifyUpdateCodeSignature !== false) {
+            throw new Error('app-update.yml must explicitly disable Authenticode verification for unsigned CI installers');
+          }
+          if (typeof updateConfig?.updateManifestPublicKey !== 'string' || updateConfig.updateManifestPublicKey.trim() !== publicKey.trim()) {
+            throw new Error('app-update.yml does not embed the public key matching the release signing secret');
+          }
+          const assertNoCredentials = (value) => {
+            if (Array.isArray(value)) return value.forEach(assertNoCredentials);
+            if (value == null || typeof value !== 'object') return;
+            for (const [key, child] of Object.entries(value)) {
+              if (['token', 'authorization', 'requestheaders'].includes(key.toLowerCase())) {
+                throw new Error(`app-update.yml contains a credential field: ${key}`);
+              }
+              assertNoCredentials(child);
+            }
+          };
+          assertNoCredentials(updateConfig);
+          fs.writeFileSync(process.env.VERIFY_CONFIG, JSON.stringify({
+            directories: { output: 'release' },
+            updateManifest: { publicKey },
+          }), { mode: 0o600 });
+          NODE
+          npx electron-builder sign-update-manifest release/latest.yml --verify -c "$VERIFY_CONFIG"
+      - name: Upload installer and updater artifacts
         uses: actions/upload-artifact@v4
         with:
           name: neogara-windows-x64
-          path: release/*.exe
+          path: |
+            release/*.exe
+            release/*.yml
+            release/*.blockmap
           if-no-files-found: error
           retention-days: 14
+
+  tauri-release:
+    name: Build and publish Tauri updater release
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.2
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri dependencies
+        run: npm ci --no-audit --no-fund
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      - name: Check Tauri updater signing key
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for signed Tauri updates"
+            exit 1
+          fi
+      - name: Inspect release draft state
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release_tag must look like v0.1.0"
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')"
+            if [[ "$draft" != true ]]; then
+              echo "::error::Release $RELEASE_TAG is already published. Use a new release tag instead of modifying it."
+              exit 1
+            fi
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ inputs.release_tag }}
+          releaseName: "Neogara ${{ inputs.release_tag }}"
+          releaseBody: "Windows x64 Electron and Tauri installers. CI installers are unsigned; updater manifests are signed."
+          releaseCommitish: ${{ github.sha }}
+          releaseDraft: ${{ steps.release.outputs.draft }}
+          prerelease: false
+          args: "--bundles nsis"
+          updaterJsonPreferNsis: true
+          uploadUpdaterJson: true
+          uploadUpdaterSignatures: true
+          releaseAssetNamePattern: "Neogara-Tauri-Setup-[version]-[arch][ext]"
 
   publish:
     name: Publish GitHub Release
     if: github.event_name == 'workflow_dispatch'
-    needs: build
+    needs: [build, tauri-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,16 +201,30 @@ jobs:
             echo "::error::release_tag must look like v0.1.0"
             exit 1
           fi
-          mapfile -t installers < <(find release -type f -name '*.exe' -print)
-          if (( ${#installers[@]} == 0 )); then
-            echo "::error::No Windows installer artifact was downloaded"
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::The draft release $RELEASE_TAG was not created by the Tauri job"
             exit 1
           fi
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${installers[@]}" --clobber
-          else
-            gh release create "$RELEASE_TAG" "${installers[@]}" \
-              --target "$GITHUB_SHA" \
-              --title "Neogara $RELEASE_TAG" \
-              --notes "Windows x64 installer for Neogara $RELEASE_TAG. This CI build is unsigned."
+          draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')"
+          if [[ "$draft" != true ]]; then
+            echo "::error::Refusing to modify the published release $RELEASE_TAG"
+            exit 1
           fi
+          mapfile -t assets < <(find release -type f -print | sort)
+          if (( ${#assets[@]} == 0 )); then
+            echo "::error::No Windows installer artifacts were downloaded"
+            exit 1
+          fi
+          if ! find release -type f -name '*.exe' -print -quit | grep -q .; then
+            echo "::error::No Windows installer was downloaded"
+            exit 1
+          fi
+          if ! find release -type f -name 'latest.yml' -print -quit | grep -q .; then
+            echo "::error::Electron updater metadata was not downloaded"
+            exit 1
+          fi
+          # The release is still a draft, so a failed asset replacement does
+          # not expose a partially updated published release. A later run can
+          # retry the draft; published tags are deliberately not reusable.
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          gh release edit "$RELEASE_TAG" --draft=false

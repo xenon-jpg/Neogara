@@ -2,13 +2,19 @@ appId: com.neogara.browser
 productName: Neogara
 directories:
   output: release
-# Releases are uploaded by the workflow's gh step; do not embed an updater feed.
-publish: null
+# The feed stays in the private repository. The runtime token is read from
+# NEOGARA_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN; never put it in this file.
+publish:
+  provider: github
+  owner: xenon-jpg
+  repo: Neogara
+  private: true
 fileOptions:
   files:
     - dist/**/*
     - electron/main.cjs
     - electron/preload.cjs
+    - electron/updater.cjs
     - package.json
     # electron-builder includes only production dependencies from this pattern.
     - node_modules/**/*
@@ -19,7 +25,10 @@ artifactName: "Neogara-Setup-${version}-${arch}.${ext}"
 win:
   icon: src-tauri/icons/icon.ico
   # CI artifacts are intentionally unsigned until a certificate is configured.
+  # Update manifests are signed separately with ELECTRON_BUILDER_UPDATE_SIGN_KEY.
+  # There is no Authenticode publisher to verify in these CI installers.
   sign: false
+  verifyUpdateCodeSignature: false
   target:
     - target: nsis
       arch:

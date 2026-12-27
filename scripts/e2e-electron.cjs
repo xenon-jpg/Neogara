@@ -81,16 +81,17 @@ async function guestSnapshots(app) {
     .map((contents) => ({ url: contents.getURL(), title: contents.getTitle() })));
 }
 
-async function waitForGuest(app, url) {
+async function waitForGuest(app, url, title) {
   const deadline = Date.now() + 20_000;
   let snapshots = [];
   while (Date.now() < deadline) {
     snapshots = await guestSnapshots(app);
-    const match = snapshots.find((snapshot) => snapshot.url === url);
+    const match = snapshots.find((snapshot) => snapshot.url === url
+      && (title === undefined || snapshot.title === title));
     if (match) return match;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`Guest webview did not reach ${url}; snapshots: ${JSON.stringify(snapshots)}`);
+  throw new Error(`Guest webview did not reach ${url}${title ? ` with title ${title}` : ''}; snapshots: ${JSON.stringify(snapshots)}`);
 }
 
 async function waitForTabTitle(page, title) {
@@ -137,7 +138,7 @@ async function browserScenario({ app, page, fixture }) {
 
   const articleUrl = `${fixture.baseUrl}/article`;
   await navigate(page, articleUrl);
-  const guest = await waitForGuest(app, articleUrl);
+  const guest = await waitForGuest(app, articleUrl, 'Neogara E2E');
   assert.equal(guest.title, 'Neogara E2E');
   await waitForTabTitle(page, 'Neogara E2E');
   const guestText = await app.evaluate(({ webContents }, url) => {

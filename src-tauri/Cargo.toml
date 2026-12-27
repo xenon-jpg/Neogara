@@ -3,6 +3,7 @@ name = "neogara-desktop"
 version = "0.1.0"
 description = "Neogara native Tauri shell"
 edition = "2021"
+rust-version = "1.94"
 
 [lib]
 name = "neogara_desktop"
@@ -15,8 +16,12 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2.13", features = ["unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+# restore_update and signed-version verification require 2.14.1 or newer.
+tauri-plugin-updater = "2.14.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }

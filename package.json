@@ -27,6 +27,7 @@
     "@fontsource-variable/google-sans": "^6.0.0",
     "@ghostery/adblocker-electron": "^2.20.3",
     "@tauri-apps/api": "^2.13.0",
+    "electron-updater": "7.0.0-alpha.17",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

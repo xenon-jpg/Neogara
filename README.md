@@ -84,6 +84,63 @@ npm run dist:win
 
 Файл появится в `release/`. CI-сборка пока unsigned: Windows SmartScreen может показать предупреждение до появления code signing certificate.
 
+## Автоматические обновления (Electron + Tauri)
+
+Обе desktop-оболочки умеют проверять обновления без повторной ручной загрузки установщика. В packaged Windows-сборке проверка выполняется через 10 секунд после запуска и затем каждые 6 часов. Найденный update скачивается автоматически; Electron применяет его при нормальном закрытии приложения, а Tauri запускает NSIS installer в passive mode и перезапускает приложение на платформах, где это требуется. Development, web preview и smoke-launch не обращаются к update feed.
+
+Текущий опубликованный канал — Windows x64 NSIS. Для Tauri в этом репозитории требуется Rust **1.94 или новее** (задано в `src-tauri/Cargo.toml`). React и preload не получают updater API или runtime token: он остаётся в Electron main process или Rust process.
+
+### Одна настройка на вашем ПК
+
+Репозиторий остаётся **private**, поэтому обновления требуют authenticated GitHub requests. Создайте fine-grained Personal Access Token с доступом только к `xenon-jpg/Neogara` и permission **Contents: Read** (без write). Не используйте token с широкими правами и не публикуйте его в репозитории, chat или issue.
+
+Задайте токен для desktop process как `NEOGARA_GITHUB_TOKEN` (подойдут также `GH_TOKEN` или `GITHUB_TOKEN`). Например, в PowerShell:
+
+```powershell
+[Environment]::SetEnvironmentVariable('NEOGARA_GITHUB_TOKEN', '<read-only-token>', 'User')
+```
+
+Закройте все процессы Neogara и запустите packaged application заново: переменные, заданные после запуска, не меняют окружение уже работающего процесса. Token виден процессам того же пользователя; используйте минимально необходимые права и регулярно обновляйте token.
+
+### Signing keys и Actions secrets
+
+Private ключи не коммитятся. В этом workspace локальная пара уже создана в игнорируемом `.updater-keys/`; на другой машине её можно создать заново:
+
+```bash
+mkdir -p .updater-keys
+npx electron-builder create-update-key -o .updater-keys/electron-update-private.pem
+npx tauri signer generate -w .updater-keys/tauri-updater.key
+```
+
+Публичный Tauri key находится в `src-tauri/tauri.conf.json` и должен совпадать с `.updater-keys/tauri-updater.key.pub`. Electron public key встраивается builder автоматически. Если создаёте новый Tauri key, замените `plugins.updater.pubkey` на содержимое нового `.pub` файла; старый приватный key при утере делает уже установленные обновления невозможными.
+
+В GitHub → Settings → Secrets and variables → Actions добавьте repository secrets:
+
+- `ELECTRON_BUILDER_UPDATE_SIGN_KEY` — base64 приватного PEM файла Electron, без переносов строк;
+- `TAURI_SIGNING_PRIVATE_KEY` — всё содержимое приватного `.updater-keys/tauri-updater.key`;
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — только если при генерации Tauri key был задан пароль.
+
+Например, из bash с настроенным GitHub CLI (значения не выводятся в chat):
+
+```bash
+gh secret set ELECTRON_BUILDER_UPDATE_SIGN_KEY --repo xenon-jpg/Neogara \
+  < <(base64 .updater-keys/electron-update-private.pem | tr -d '\n')
+gh secret set TAURI_SIGNING_PRIVATE_KEY --repo xenon-jpg/Neogara \
+  < .updater-keys/tauri-updater.key
+```
+
+В PowerShell можно использовать `--body ([Convert]::ToBase64String([IO.File]::ReadAllBytes('.updater-keys/electron-update-private.pem')))` и `--body (Get-Content -Raw .updater-keys/tauri-updater.key)`. Если CLI не имеет права записи secrets, добавьте значения через веб-интерфейс GitHub вручную.
+
+### Release и первый update
+
+Запустите **Actions → Windows installer → Run workflow** с `release_tag`, например `v0.2.0`. Release workflow требует оба signing secret, собирает Electron и Tauri NSIS installers, подписывает Electron `latest.yml` и Tauri update artifacts, и публикует manifest вместе с installer и blockmap. Tauri `latest.json` содержит подписи artifacts; отдельной подписи самого JSON не требуется. Для следующего update версия должна быть выше установленной: согласуйте `version` в `package.json`/lockfile, `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml` с `release_tag`.
+
+Release собирается как draft и становится опубликованным только после загрузки обоих shells. Повторный запуск незавершённого draft разрешён; уже опубликованный tag нельзя перезаписать — используйте новый tag.
+
+**Важно:** существующий release `v0.1.0` не имеет updater feed и не может быть retrofitted с автоматическими updates. Первый updater-enabled build нужно установить вручную один раз; только следующие Releases будут обновляться автоматически.
+
+CI installers по-прежнему не подписаны Authenticode certificate, поэтому Windows SmartScreen может предупреждать. Electron update manifest подписан Ed25519; проверка Authenticode отключена только потому, что в CI нет certificate. Electron использует полный installer download с проверкой SHA-512: private GitHub provider резолвит assets по API ID, поэтому filename-based blockmap URL для него недействителен. Tauri проверяет minisign signature перед установкой. CI дополнительно проверяет, что `app-update.yml` содержит публичный trust key и не содержит runtime token. Локальная установка Windows и end-to-end install update этим workflow не доказаны.
+
 ## Тесты и сборка
 
 ```bash
@@ -110,6 +167,7 @@ src/
   styles.css              оформление и темы
 electron/
   main.cjs                окно, webview session, загрузки и блокировщик рекламы
+  updater.cjs             автоматическая проверка и скачивание обновлений
   preload.cjs             контекстно-изолированный IPC bridge
 ```
 
