@@ -47,7 +47,7 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path installer-build.log) {
-            Get-Content installer-build.log -Tail 100 | ForEach-Object {
+            Get-Content installer-build.log -Tail 8 | ForEach-Object {
               $line = $_ -replace '%', '%25' -replace "`r", '%0D'
               Write-Host "::error::$line"
             }
