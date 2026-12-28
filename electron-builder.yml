@@ -13,10 +13,9 @@ publish:
 fileOptions:
   files:
     - dist/**/*
-    - electron/main.cjs
-    - electron/preload.cjs
-    - electron/guest-preload.cjs
-    - electron/updater.cjs
+    # All main-process modules: a glob, so new files (e.g. extensions.cjs in
+    # 0.3.3) can never be silently left out of the packaged app again.
+    - electron/*.cjs
     - scripts/video-pip.js
     - package.json
     # electron-builder includes only production dependencies from this pattern.
