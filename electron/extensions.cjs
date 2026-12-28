@@ -146,7 +146,39 @@ function localizedName(directory, manifest, fallback) {
   return fallback;
 }
 
-function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logger = console } = {}) {
+function iconDataUrl(directory, manifest) {
+  const icons = manifest?.icons && typeof manifest.icons === 'object' ? manifest.icons : null;
+  if (!icons) return undefined;
+  const sizes = Object.keys(icons)
+    .map((key) => Number(key))
+    .filter((value) => Number.isFinite(value) && value > 0)
+    .sort((a, b) => a - b);
+  const chosen = sizes.filter((size) => size <= 128).pop() ?? sizes[0];
+  if (!chosen) return undefined;
+  const relative = icons[String(chosen)];
+  if (typeof relative !== 'string') return undefined;
+  const resolvedDir = path.resolve(directory);
+  const file = path.resolve(resolvedDir, relative);
+  if (!file.startsWith(resolvedDir + path.sep)) return undefined;
+  try {
+    const buffer = fs.readFileSync(file);
+    if (buffer.length === 0 || buffer.length > 256 * 1024) return undefined;
+    const ext = path.extname(relative).toLowerCase();
+    const mime =
+      ext === '.jpg' || ext === '.jpeg'
+        ? 'image/jpeg'
+        : ext === '.gif'
+          ? 'image/gif'
+          : ext === '.svg'
+            ? 'image/svg+xml'
+            : 'image/png';
+    return `data:${mime};base64,${buffer.toString('base64')}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logger = console, onChange = null } = {}) {
   const statePath = path.join(extensionsDir, 'state.json');
 
   function readState() {
@@ -163,6 +195,14 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
     fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
   }
 
+  function notifyChanged() {
+    try {
+      onChange?.();
+    } catch {
+      // A broken listener must not fail the extension operation itself.
+    }
+  }
+
   function extensionDir(id) {
     return path.join(extensionsDir, id);
   }
@@ -176,6 +216,7 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
       version: typeof manifest.version === 'string' ? manifest.version : '',
       enabled: state[id]?.enabled !== false,
       loaded: sessions.some((session) => Boolean(apiGet(extensionsApi(session), id))),
+      icon: iconDataUrl(dir, manifest),
     };
   }
 
@@ -241,8 +282,10 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
       if (!loaded && sessions.length > 0 && error) {
         state[id] = { enabled: false };
         writeState(state);
+        notifyChanged();
         return { ok: false, error: `Не удалось загрузить расширение: ${error.message}`, extension: describe(id, state) };
       }
+      notifyChanged();
       return { ok: true, extension };
     }
 
@@ -283,8 +326,10 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
     if (!loaded && sessions.length > 0 && error) {
       state[id] = { enabled: false };
       writeState(state);
+      notifyChanged();
       return { ok: false, error: `Расширение скачано, но не загружено: ${error.message}`, extension: describe(id, state) };
     }
+    notifyChanged();
     return { ok: true, extension: describe(id, state) };
   }
 
@@ -304,11 +349,13 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
       if (!loaded && sessions.length > 0 && error) {
         state[id] = { enabled: false };
         writeState(state);
+        notifyChanged();
         return { ok: false, error: `Не удалось загрузить расширение: ${error.message}`, extension: describe(id, state) };
       }
     } else {
       applyUnload(id);
     }
+    notifyChanged();
     return { ok: true, extension: describe(id, state) };
   }
 
@@ -321,6 +368,7 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
     const state = readState();
     delete state[id];
     writeState(state);
+    notifyChanged();
     return { ok: true };
   }
 

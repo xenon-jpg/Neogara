@@ -145,8 +145,128 @@ function watchRoot(root) {
   }
 }
 
+// --- Chrome Web Store: make "Add to Chrome" actually install -------------
+// The store disables its install button outside Chrome ("Switch to Chrome")
+// and Electron cannot run the store's own install flow. So on store pages we
+// replace the button with a clone wired to Neogara's extension installer in
+// the main process (which re-validates the sender and the extension ID).
+const STORE_HOST = 'chromewebstore.google.com';
+const STORE_ID_PATTERN = /[a-p]{32}/;
+let storeObserver = null;
+let storeInstallBusy = false;
+
+function storeExtensionId() {
+  try {
+    const url = new URL(location.href);
+    if (url.hostname !== STORE_HOST) return null;
+    const match = url.pathname.match(STORE_ID_PATTERN);
+    return match ? match[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+function isStoreInstallButton(element) {
+  const text = (element.textContent || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return (
+    text === 'add to chrome' ||
+    text === 'add to chromium' ||
+    text === 'добавить в chrome' ||
+    text === 'добавить в chromium' ||
+    text.startsWith('add to chrome ') ||
+    text.startsWith('добавить в chrome ')
+  );
+}
+
+let storeBannerHidden = false;
+
+function hideSwitchToChromeBanner() {
+  if (storeBannerHidden) return;
+  for (const element of document.querySelectorAll('div, section, aside')) {
+    const text = element.textContent || '';
+    if (text.length > 280) continue;
+    if (/switch to chrome/i.test(text) || /переключитесь на chrome/i.test(text)) {
+      element.style.display = 'none';
+      storeBannerHidden = true;
+      return;
+    }
+  }
+}
+
+async function installFromStore(button) {
+  const id = storeExtensionId();
+  if (!id || storeInstallBusy) return;
+  storeInstallBusy = true;
+  const originalText = button.textContent;
+  button.textContent = 'Добавление…';
+  button.setAttribute('disabled', '');
+  try {
+    const result = await ipcRenderer.invoke('extensions:install-from-store', id);
+    if (result && result.ok) {
+      button.textContent = 'Установлено';
+    } else {
+      button.textContent = 'Ошибка установки';
+      if (result && result.error) button.title = result.error;
+    }
+  } catch (error) {
+    button.textContent = 'Ошибка установки';
+    button.title = error && error.message ? error.message : String(error);
+  }
+  button.removeAttribute('disabled');
+  setTimeout(() => {
+    button.textContent = originalText;
+    storeInstallBusy = false;
+  }, 2600);
+}
+
+function enhanceStoreButton() {
+  hideSwitchToChromeBanner();
+  if (!storeExtensionId()) return;
+  for (const element of document.querySelectorAll('button, [role="button"]')) {
+    if (element.dataset && element.dataset.neogaraStoreInstall) continue;
+    if (!isStoreInstallButton(element)) continue;
+    // Cloning drops the store's own (disabled) click wiring; ours calls the
+    // Neogara installer in the main process instead.
+    const clone = element.cloneNode(true);
+    clone.dataset.neogaraStoreInstall = '1';
+    clone.removeAttribute('disabled');
+    clone.removeAttribute('aria-disabled');
+    clone.removeAttribute('jsaction');
+    clone.style.opacity = '1';
+    clone.style.pointerEvents = 'auto';
+    clone.style.cursor = 'pointer';
+    clone.addEventListener(
+      'click',
+      (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        void installFromStore(clone);
+      },
+      true,
+    );
+    element.replaceWith(clone);
+    return;
+  }
+}
+
+function startStoreEnhancer() {
+  let hostname = null;
+  try {
+    hostname = new URL(location.href).hostname;
+  } catch {
+    return;
+  }
+  if (hostname !== STORE_HOST) return;
+  enhanceStoreButton();
+  if (storeObserver) return;
+  storeObserver = new MutationObserver(() => enhanceStoreButton());
+  storeObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+}
+
 function start() {
   watchRoot(document);
+  startStoreEnhancer();
   report();
   // Re-scan on load so iframes and videos added during parsing get direct
   // listeners as well as the document-level capture fallback.

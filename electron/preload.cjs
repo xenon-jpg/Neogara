@@ -31,6 +31,11 @@ contextBridge.exposeInMainWorld('neogara', {
   installExtension: (input) => ipcRenderer.invoke('extensions:install', input),
   setExtensionEnabled: (id, enabled) => ipcRenderer.invoke('extensions:set-enabled', { id, enabled }),
   removeExtension: (id) => ipcRenderer.invoke('extensions:remove', id),
+  onExtensionsChanged: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('extensions:changed', listener);
+    return () => ipcRenderer.removeListener('extensions:changed', listener);
+  },
   onUpdateAvailable: (callback) => {
     const listener = (_event, info) => callback(info);
     ipcRenderer.on('update:state', listener);
