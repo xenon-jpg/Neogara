@@ -52,11 +52,33 @@ function useExtensionsBridge(): ExtensionsBridgeState {
       setBusy('install');
       setError('');
       try {
-        const result = await bridge.installExtension(input);
+        // Download first without enabling, show the manifest permissions,
+        // and only then enable (or delete the download when declined).
+        const result = await bridge.installExtension(input, false);
         if (!result.ok) {
           setError(result.error || 'Не удалось установить расширение');
           await reload();
           return false;
+        }
+        const installed = result.extension;
+        if (installed && result.needsConfirmation) {
+          const permissions = result.permissions || [];
+          if (permissions.length > 0) {
+            const confirmed = window.confirm(
+              `Расширение запрашивает разрешения:\n\n${permissions.map((permission) => `• ${permission}`).join('\n')}\n\nУстановить расширение?`,
+            );
+            if (!confirmed) {
+              await bridge.removeExtension?.(installed.id).catch(() => undefined);
+              await reload();
+              return false;
+            }
+          }
+          const enableResult = await bridge.setExtensionEnabled?.(installed.id, true);
+          if (enableResult && !enableResult.ok) {
+            setError(enableResult.error || 'Не удалось включить расширение');
+            await reload();
+            return false;
+          }
         }
         await reload();
         return true;

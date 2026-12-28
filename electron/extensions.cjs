@@ -4,8 +4,17 @@ const zlib = require('node:zlib');
 
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
 const STORE_UPDATE_URL = 'https://clients2.google.com/service/update2/crx';
-const STORE_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+/** Chromium version of the running Electron build (falls back outside it). */
+function chromeVersion() {
+  return process.versions?.chrome || '124.0.6367.60';
+}
+
+function storeUserAgent() {
+  const major = chromeVersion().split('.')[0] || '124';
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+const STORE_USER_AGENT = storeUserAgent();
 
 /** Extracts a Chrome extension ID from a raw ID or a Chrome Web Store URL. */
 function parseExtensionId(input) {
@@ -28,7 +37,7 @@ function parseExtensionId(input) {
 
 function crxDownloadUrl(id) {
   const x = encodeURIComponent(`id=${id}&install&uc`);
-  return `${STORE_UPDATE_URL}?response=redirect&prodversion=124.0.0.0&x=${x}&acceptformat=crx3,crx2&nack_enabled=false`;
+  return `${STORE_UPDATE_URL}?response=redirect&prodversion=${chromeVersion()}&x=${x}&acceptformat=crx3,crx2&nack_enabled=false`;
 }
 
 /** Returns the ZIP payload of a CRX2/CRX3 package, without its signed header. */
@@ -197,6 +206,22 @@ function extensionOptionsUrl(id, manifest) {
   }
 }
 
+/** Human-readable permission strings from a manifest, for confirm dialogs. */
+function manifestPermissions(manifest) {
+  const result = [];
+  if (Array.isArray(manifest?.permissions)) {
+    for (const permission of manifest.permissions) {
+      if (typeof permission === 'string' && permission) result.push(permission);
+    }
+  }
+  if (Array.isArray(manifest?.host_permissions)) {
+    for (const pattern of manifest.host_permissions) {
+      if (typeof pattern === 'string' && pattern) result.push(`Доступ к сайтам: ${pattern}`);
+    }
+  }
+  return result;
+}
+
 function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logger = console, onChange = null } = {}) {
   const statePath = path.join(extensionsDir, 'state.json');
 
@@ -289,14 +314,25 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
     }
   }
 
-  async function install(input) {
+  async function install(input, options = {}) {
+    const enableAfterInstall = options?.enableAfterInstall !== false;
     const id = parseExtensionId(input);
     if (!id) return { ok: false, error: 'Не удалось определить ID расширения по ссылке' };
     const dir = extensionDir(id);
     const state = readState();
     if (fs.existsSync(path.join(dir, 'manifest.json'))) {
-      state[id] = { enabled: true };
+      state[id] = { enabled: enableAfterInstall };
       writeState(state);
+      if (!enableAfterInstall) {
+        applyUnload(id);
+        notifyChanged();
+        return {
+          ok: true,
+          extension: describe(id, state),
+          permissions: manifestPermissions(readManifest(dir)),
+          needsConfirmation: true,
+        };
+      }
       const { loaded, error } = await applyLoad(id);
       const extension = describe(id, state);
       if (!loaded && sessions.length > 0 && error) {
@@ -340,8 +376,18 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
       fs.rmSync(temporaryDir, { recursive: true, force: true });
     }
 
-    state[id] = { enabled: true };
+    state[id] = { enabled: enableAfterInstall };
     writeState(state);
+    if (!enableAfterInstall) {
+      applyUnload(id);
+      notifyChanged();
+      return {
+        ok: true,
+        extension: describe(id, state),
+        permissions: manifestPermissions(readManifest(dir)),
+        needsConfirmation: true,
+      };
+    }
     const { loaded, error } = await applyLoad(id);
     if (!loaded && sessions.length > 0 && error) {
       state[id] = { enabled: false };
@@ -402,6 +448,7 @@ module.exports = {
   createExtensionManager,
   crxDownloadUrl,
   crxZipPayload,
+  manifestPermissions,
   parseExtensionId,
   unzipToDirectory,
 };

@@ -75,7 +75,6 @@ const FALLBACK_AD_BLOCK_FILTERS = [
   '||revcontent.com^',
 ].join('\n');
 
-const AD_BLOCK_CACHE_TTL = 24 * 60 * 60 * 1000;
 const PERMISSION_KEYS = [
   'camera', 'microphone', 'notifications', 'geolocation', 'clipboardRead', 'clipboardWrite',
   'displayCapture', 'midi', 'midiSysex', 'sensors', 'localFonts',
@@ -130,13 +129,27 @@ function downloadsDirectory() {
   return downloadFolder || app.getPath('downloads');
 }
 
+/** "report.pdf" -> "report (1).pdf" -> ... so downloads never overwrite. */
+function uniqueDownloadPath(folder, filename) {
+  const base = path.basename(filename) || 'neogara-download';
+  const ext = path.extname(base);
+  const stem = ext ? base.slice(0, -ext.length) : base;
+  let candidate = path.join(folder, base);
+  let counter = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(folder, `${stem} (${counter})${ext}`);
+    counter += 1;
+  }
+  return candidate;
+}
+
 function registerDownloadHandler(targetSession, incognito = false) {
   targetSession.on('will-download', (_event, item) => {
     // Electron 45 cancels the item when will-download calls preventDefault().
     // Setting the destination synchronously is enough to suppress the dialog.
     const id = randomUUID();
     const suggested = item.getFilename() || 'neogara-download';
-    const destination = path.join(downloadsDirectory(), suggested);
+    const destination = uniqueDownloadPath(downloadsDirectory(), suggested);
     try {
       fs.mkdirSync(downloadsDirectory(), { recursive: true });
       item.setSavePath(destination);
@@ -247,11 +260,10 @@ function wrapBlocker(blocker) {
 function adBlockerCache(kind = 'primary') {
   return {
     path: path.join(app.getPath('userData'), kind === 'incognito' ? 'brave-adblock-incognito-engine.bin' : 'brave-adblock-engine.bin'),
-    read: async (file) => {
-      const stat = await fs.promises.stat(file);
-      if (Date.now() - stat.mtimeMs > AD_BLOCK_CACHE_TTL) throw new Error('Adblock cache expired');
-      return fs.promises.readFile(file);
-    },
+    // Serve the cache regardless of age: a stale engine beats the 12-domain
+    // offline fallback when the lists cannot be refreshed (offline/flaky).
+    // Fresh lists are re-downloaded and re-cached on every launch anyway.
+    read: async (file) => fs.promises.readFile(file),
     write: (file, data) => fs.promises.writeFile(file, data),
   };
 }
@@ -502,6 +514,30 @@ function extractReaderContent() {
   return { title: document.title || root.textContent?.trim().slice(0, 120) || 'Статья', url: location.href, blocks };
 }
 
+function isAllowedMainWindowNavigation(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'file:') return true;
+    const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+    return Boolean(devServerUrl && url.startsWith(devServerUrl.replace(/\/+$/, '')));
+  } catch {
+    return false;
+  }
+}
+
+// Guest webviews must not attach with relaxed preferences or a preload of
+// their own choosing: the guest preload is registered on the sessions, and
+// isolation stays locked down no matter what attributes a page sets.
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (_attachEvent, webPreferences) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+  });
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -523,6 +559,11 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // The embedder UI must never navigate itself to a web page (or anywhere
+  // outside the packaged app / dev server): guests live in <webview>s.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedMainWindowNavigation(url)) event.preventDefault();
+  });
   mainWindow.webContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) permissionRendererReady = false;
   });
@@ -573,11 +614,13 @@ app.whenReady().then(() => {
   configurePermissionHandlers(browserSession);
   configurePermissionHandlers(incognitoSession, true);
 
-  // Chrome extensions run only in persistent sessions (in-memory incognito
-  // sessions cannot load them). Enabled extensions are reloaded on every boot.
+  // Chrome extensions run only in the persistent tabs session
+  // (persist:neogara): the default session hosts Neogara's own UI and must
+  // never run extension content scripts, and in-memory incognito sessions
+  // cannot load extensions at all. Enabled extensions reload on every boot.
   extensionManager = createExtensionManager({
     extensionsDir: path.join(app.getPath('userData'), 'extensions'),
-    sessions: [session.defaultSession, browserSession],
+    sessions: [browserSession],
     logger: console,
     onChange: () => {
       for (const window of BrowserWindow.getAllWindows()) {
@@ -697,10 +740,12 @@ ipcMain.handle('update:defer', () => true);
 
 ipcMain.handle('extensions:list', async () => (extensionManager ? extensionManager.list() : []));
 
-ipcMain.handle('extensions:install', async (_event, input) => {
+ipcMain.handle('extensions:install', async (_event, payload) => {
   if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
+  const input = typeof payload === 'string' ? payload : payload?.input;
+  const enableAfterInstall = !(typeof payload === 'object' && payload !== null && payload.enableAfterInstall === false);
   if (typeof input !== 'string' || !input.trim()) return { ok: false, error: 'Вставьте ссылку из Chrome Web Store или ID расширения' };
-  return extensionManager.install(input);
+  return extensionManager.install(input, { enableAfterInstall });
 });
 
 ipcMain.handle('extensions:set-enabled', async (_event, payload) => {
@@ -713,10 +758,8 @@ ipcMain.handle('extensions:set-enabled', async (_event, payload) => {
 
 // The guest preload turns the Web Store's disabled "Add to Chrome" button
 // into a Neogara install button. Only a registered guest currently showing a
-// chromewebstore.google.com page may use this channel.
-ipcMain.handle('extensions:install-from-store', async (event, input) => {
-  if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
-  if (typeof input !== 'string' || !input.trim()) return { ok: false, error: 'Некорректный ID расширения' };
+// chromewebstore.google.com page may use these channels.
+function isStoreGuestSender(event) {
   let senderUrl = '';
   try {
     senderUrl = event.senderFrame?.url || event.sender?.getURL?.() || '';
@@ -729,10 +772,38 @@ ipcMain.handle('extensions:install-from-store', async (event, input) => {
   } catch {
     hostname = '';
   }
-  if (hostname !== 'chromewebstore.google.com' || !isRegisteredGuestSender(event)) {
+  return hostname === 'chromewebstore.google.com' && isRegisteredGuestSender(event);
+}
+
+ipcMain.handle('extensions:install-from-store', async (event, payload) => {
+  if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
+  if (!isStoreGuestSender(event)) {
     return { ok: false, error: 'Установка доступна только со страницы Chrome Web Store' };
   }
-  return extensionManager.install(input);
+  const input = typeof payload === 'string' ? payload : payload?.input;
+  const enableAfterInstall = !(typeof payload === 'object' && payload !== null && payload.enableAfterInstall === false);
+  if (typeof input !== 'string' || !input.trim()) return { ok: false, error: 'Некорректный ID расширения' };
+  return extensionManager.install(input, { enableAfterInstall });
+});
+
+ipcMain.handle('extensions:set-enabled-from-store', async (event, payload) => {
+  if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
+  if (!isStoreGuestSender(event)) {
+    return { ok: false, error: 'Действие доступно только со страницы Chrome Web Store' };
+  }
+  if (!payload || typeof payload.id !== 'string' || typeof payload.enabled !== 'boolean') {
+    return { ok: false, error: 'Некорректный запрос' };
+  }
+  return extensionManager.setEnabled(payload.id, payload.enabled);
+});
+
+ipcMain.handle('extensions:remove-from-store', async (event, id) => {
+  if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
+  if (!isStoreGuestSender(event)) {
+    return { ok: false, error: 'Действие доступно только со страницы Chrome Web Store' };
+  }
+  if (typeof id !== 'string') return { ok: false, error: 'Некорректный ID расширения' };
+  return extensionManager.remove(id);
 });
 
 ipcMain.handle('extensions:remove', async (_event, id) => {

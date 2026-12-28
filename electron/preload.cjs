@@ -28,7 +28,8 @@ contextBridge.exposeInMainWorld('neogara', {
   saveTextFile: (filename, content) => ipcRenderer.invoke('shell:save-text', { filename, content }),
   clearIncognito: () => ipcRenderer.invoke('incognito:clear'),
   listExtensions: () => ipcRenderer.invoke('extensions:list'),
-  installExtension: (input) => ipcRenderer.invoke('extensions:install', input),
+  installExtension: (input, enableAfterInstall = true) =>
+    ipcRenderer.invoke('extensions:install', { input, enableAfterInstall }),
   setExtensionEnabled: (id, enabled) => ipcRenderer.invoke('extensions:set-enabled', { id, enabled }),
   removeExtension: (id) => ipcRenderer.invoke('extensions:remove', id),
   onExtensionsChanged: (callback) => {

@@ -200,18 +200,44 @@ async function installFromStore(button) {
   const originalText = button.textContent;
   button.textContent = 'Добавление…';
   button.setAttribute('disabled', '');
+  let finalText = 'Ошибка установки';
   try {
-    const result = await ipcRenderer.invoke('extensions:install-from-store', id);
-    if (result && result.ok) {
-      button.textContent = 'Установлено';
-    } else {
-      button.textContent = 'Ошибка установки';
-      if (result && result.error) button.title = result.error;
+    // Download unpacked first, surface the manifest permissions like the
+    // real store dialog, and enable only after the user confirms. Declining
+    // removes the just-downloaded copy again.
+    const downloaded = await ipcRenderer.invoke('extensions:install-from-store', {
+      input: id,
+      enableAfterInstall: false,
+    });
+    if (downloaded && downloaded.ok) {
+      const permissions = (downloaded.permissions || []).filter(Boolean);
+      let enable = true;
+      if (permissions.length > 0) {
+        enable = window.confirm(
+          `Расширение запрашивает разрешения:\n\n${permissions.map((permission) => `• ${permission}`).join('\n')}\n\nУстановить расширение?`,
+        );
+      }
+      if (enable) {
+        const enabled = await ipcRenderer.invoke('extensions:set-enabled-from-store', {
+          id,
+          enabled: true,
+        });
+        if (enabled && enabled.ok) {
+          finalText = 'Установлено';
+        } else if (enabled && enabled.error) {
+          button.title = enabled.error;
+        }
+      } else {
+        await ipcRenderer.invoke('extensions:remove-from-store', id).catch(() => undefined);
+        finalText = 'Отменено';
+      }
+    } else if (downloaded && downloaded.error) {
+      button.title = downloaded.error;
     }
   } catch (error) {
-    button.textContent = 'Ошибка установки';
     button.title = error && error.message ? error.message : String(error);
   }
+  button.textContent = finalText;
   button.removeAttribute('disabled');
   setTimeout(() => {
     button.textContent = originalText;

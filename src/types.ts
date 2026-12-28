@@ -59,6 +59,10 @@ export interface ExtensionActionResult {
   ok: boolean;
   error?: string;
   extension?: InstalledExtension;
+  /** Manifest permissions to show before enabling (install without auto-enable). */
+  permissions?: string[];
+  /** True when the extension was downloaded but awaits the user's confirmation. */
+  needsConfirmation?: boolean;
 }
 
 /** An app update found by the desktop updater (Electron or Tauri). */
