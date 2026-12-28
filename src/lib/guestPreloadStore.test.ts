@@ -40,13 +40,17 @@ describe('Chrome Web Store install button in the guest preload', () => {
     expect(banner.style.display).toBe('none');
 
     enhanced?.click();
-    expect(invoke).toHaveBeenCalledWith(
-      'extensions:install-from-store',
-      'eimadpbcbfnmbkopoojfekhnkhdbieeh',
-    );
+    expect(invoke).toHaveBeenCalledWith('extensions:install-from-store', {
+      input: 'eimadpbcbfnmbkopoojfekhnkhdbieeh',
+      enableAfterInstall: false,
+    });
     // The click feedback appears synchronously, the result resolves async.
     expect(enhanced?.textContent).toBe('Добавление…');
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    expect(invoke).toHaveBeenLastCalledWith('extensions:set-enabled-from-store', {
+      id: 'eimadpbcbfnmbkopoojfekhnkhdbieeh',
+      enabled: true,
+    });
     await new Promise((resolveMs) => setTimeout(resolveMs, 0));
     expect(enhanced?.textContent).toBe('Установлено');
   });
