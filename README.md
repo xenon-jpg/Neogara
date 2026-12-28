@@ -146,6 +146,8 @@ Release собирается как draft и становится опублик
 
 CI installers по-прежнему не подписаны Authenticode certificate, поэтому Windows SmartScreen может предупреждать. Electron update manifest подписан Ed25519; проверка Authenticode отключена только потому, что в CI нет certificate. Electron использует полный installer download с проверкой SHA-512: GitHub-провайдеры (особенно private) резолвят assets по API ID или release URL, поэтому filename-based blockmap URL для него не используется (`disableDifferentialDownload = true`). Tauri проверяет minisign signature перед установкой. CI дополнительно проверяет, что `app-update.yml` содержит публичный trust key и не содержит runtime token. Локальная установка Windows и end-to-end install update этим workflow не доказаны.
 
+**Релиз без GitHub Actions.** Если минуты/биллинг GitHub Actions недоступны, релиз можно собрать и опубликовать локально на Windows-ПК: `powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Tag v0.4.0` (ключи берутся из локальной папки `.updater-keys\`, подробности — в шапке скрипта). На работу автообновления клиентов это не влияет: приложения проверяют GitHub Releases, а Actions нужен только для сборки.
+
 ## Тесты и сборка
 
 ```bash
