@@ -129,12 +129,17 @@ interface BrowserView {
   goBack: () => void;
   goForward: () => void;
   reload: () => void;
+  /** Electron-only probes for idle-tab suspension; absent on other shells. */
+  isAudioPlaying?: () => Promise<boolean>;
+  hasFormInput?: () => Promise<boolean>;
+  getScrollPosition?: () => Promise<{ x: number; y: number } | null>;
 }
 
 interface WebViewElement extends HTMLElement, BrowserView {
   src: string;
   getWebContentsId: () => number;
   stop: () => void;
+  executeJavaScript?: (code: string) => Promise<unknown>;
 }
 
 interface WebViewEvent extends Event {
@@ -278,17 +283,57 @@ interface WebviewTabProps {
   onNewTab: (url: string, incognito?: boolean) => void;
   onNavigate: (url: string, id: string) => void;
   openInNewTab: boolean;
+  onReady?: (id: string) => void;
+  onMediaState?: (id: string, playing: boolean) => void;
 }
 
-function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavigate, openInNewTab }: WebviewTabProps) {
+/**
+ * Attaches idle-suspension probes to an Electron <webview> element. Each
+ * probe fails safe: audio/form checks report "busy" (do not suspend) when
+ * the guest cannot be reached, scroll reports null.
+ */
+function attachElectronProbes(element: WebViewElement): void {
+  if (element.isAudioPlaying) return;
+  let contentsId: number;
+  try {
+    contentsId = element.getWebContentsId();
+  } catch {
+    return; // Not attached yet; the dom-ready sync retries.
+  }
+  if (typeof contentsId !== 'number') return;
+  element.isAudioPlaying = async () => {
+    try {
+      return Boolean(await window.neogara?.webviewAudioPlaying?.(contentsId));
+    } catch {
+      return true;
+    }
+  };
+  element.hasFormInput = async () => {
+    try {
+      return Boolean(await window.neogara?.webviewHasFormInput?.(contentsId));
+    } catch {
+      return true;
+    }
+  };
+  element.getScrollPosition = async () => {
+    try {
+      return (await window.neogara?.webviewScrollPosition?.(contentsId)) ?? null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavigate, openInNewTab, onReady, onMediaState }: WebviewTabProps) {
   const ref = useRef<WebViewElement | null>(null);
-  const handlers = useRef({ onUpdate, onVisit, onNewTab, onNavigate, openInNewTab });
-  handlers.current = { onUpdate, onVisit, onNewTab, onNavigate, openInNewTab };
+  const handlers = useRef({ onUpdate, onVisit, onNewTab, onNavigate, openInNewTab, onReady, onMediaState });
+  handlers.current = { onUpdate, onVisit, onNewTab, onNavigate, openInNewTab, onReady, onMediaState };
 
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
     register(tab.id, element);
+    attachElectronProbes(element);
     let registeredContentsId: number | null = null;
 
     const registerWindowHandler = () => {
@@ -321,6 +366,7 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
     const removeOpenWindowListener = window.neogara?.onOpenWindow?.(openWindowEvent);
 
     const sync = () => {
+      attachElectronProbes(element);
       registerWindowHandler();
       const url = element.getURL();
       const title = element.getTitle();
@@ -333,6 +379,7 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
         canGoForward: element.canGoForward(),
       });
       if (webUrl) handlers.current.onVisit(url, title || hostname(url), tab.incognito);
+      handlers.current.onReady?.(tab.id);
     };
     const started = () => handlers.current.onUpdate(tab.id, { loading: true, error: undefined });
     const stopped = () => {
@@ -364,6 +411,8 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
       const url = (event as WebViewEvent).favicons?.[0];
       if (url) handlers.current.onUpdate(tab.id, { favicon: url });
     };
+    const mediaPlaying = () => handlers.current.onMediaState?.(tab.id, true);
+    const mediaPaused = () => handlers.current.onMediaState?.(tab.id, false);
 
     element.addEventListener('dom-ready', sync);
     element.addEventListener('did-start-loading', started);
@@ -372,9 +421,13 @@ function WebviewTab({ tab, active, register, onUpdate, onVisit, onNewTab, onNavi
     element.addEventListener('did-navigate-in-page', inPageNavigated);
     element.addEventListener('did-fail-load', failed);
     element.addEventListener('page-favicon-updated', favicon);
+    element.addEventListener('media-playing', mediaPlaying);
+    element.addEventListener('media-paused', mediaPaused);
 
     return () => {
       removeOpenWindowListener?.();
+      element.removeEventListener('media-playing', mediaPlaying);
+      element.removeEventListener('media-paused', mediaPaused);
       element.removeEventListener('dom-ready', sync);
       element.removeEventListener('did-start-loading', started);
       element.removeEventListener('did-stop-loading', stopped);
@@ -676,10 +729,19 @@ function BrowserTab({ tab, group, active, onSelect, onClose, onOpenMenu }: Brows
 
 const MemoizedBrowserTab = memo(BrowserTab);
 
+/** Background Electron tabs idle this long are suspended (webview removed). */
+const SUSPEND_IDLE_MS = 30 * 60 * 1000;
+
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [tabs, setTabs] = useState<Tab[]>(() => loadTabs(settings.restoreTabs));
   const [activeTabId, setActiveTabId] = useState(() => orderTabs(tabs)[0]?.id || '');
+  // Restored tabs stay unloaded until first opened; idle Electron tabs are
+  // suspended (webview removed) after 30 minutes in the background.
+  const [materializedTabIds, setMaterializedTabIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [suspendedTabIds, setSuspendedTabIds] = useState<ReadonlySet<string>>(() => new Set());
+  const lastTabActiveAtRef = useRef(new Map<string, number>());
+  const suspendedScrollRef = useRef(new Map<string, { x: number; y: number }>());
   const [address, setAddress] = useState('');
   const [addressFocused, setAddressFocused] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>(() => readStorage('neogara.history', []));
@@ -702,6 +764,12 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [pipTabIds, setPipTabIds] = useState<string[]>([]);
   const webviewRefs = useRef(new Map<string, BrowserView>());
+  const playingMediaRef = useRef(new Set<string>());
+  const tabsRef = useRef(tabs);
+  const activeTabIdRef = useRef(activeTabId);
+  const materializedRef = useRef(materializedTabIds);
+  const suspendedRef = useRef(suspendedTabIds);
+  const pipTabIdsRef = useRef(pipTabIds);
   const addressRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastVisitRef = useRef(new Map<string, number>());
@@ -1047,6 +1115,83 @@ export default function App() {
     setTabSearchOpen(false);
   }, []);
 
+  const stableMediaState = useCallback((id: string, playing: boolean) => {
+    if (playing) playingMediaRef.current.add(id);
+    else playingMediaRef.current.delete(id);
+  }, []);
+
+  const stableWebviewReady = useCallback((id: string) => {
+    const saved = suspendedScrollRef.current.get(id);
+    if (!saved) return;
+    suspendedScrollRef.current.delete(id);
+    const element = webviewRefs.current.get(id) as WebViewElement | undefined;
+    void element?.executeJavaScript?.(
+      `window.scrollTo(${Math.max(0, Math.round(saved.x))}, ${Math.max(0, Math.round(saved.y))})`,
+    ).catch(() => {});
+  }, []);
+
+  // Materialize a tab the first time it becomes active (lazy restore), and
+  // wake suspended tabs on activation (their webview remounts and reloads).
+  useEffect(() => {
+    if (!activeTabId) return;
+    lastTabActiveAtRef.current.set(activeTabId, Date.now());
+    setMaterializedTabIds((current) => {
+      if (current.has(activeTabId)) return current;
+      const next = new Set(current);
+      next.add(activeTabId);
+      return next;
+    });
+    setSuspendedTabIds((current) => {
+      if (!current.has(activeTabId)) return current;
+      const next = new Set(current);
+      next.delete(activeTabId);
+      return next;
+    });
+  }, [activeTabId]);
+
+  useEffect(() => {
+    tabsRef.current = tabs;
+    activeTabIdRef.current = activeTabId;
+    materializedRef.current = materializedTabIds;
+    suspendedRef.current = suspendedTabIds;
+    pipTabIdsRef.current = pipTabIds;
+  }, [activeTabId, materializedTabIds, pipTabIds, suspendedTabIds, tabs]);
+
+  // Suspend background Electron tabs idle for 30 minutes: pinned, incognito,
+  // PiP, audio-playing and form-filled tabs are never suspended. Other
+  // shells expose no probes, so their tabs are left running (fail-safe).
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      for (const tab of tabsRef.current) {
+        if (tab.id === activeTabIdRef.current || tab.pinned || tab.incognito || !tab.url) continue;
+        if (isInternalTab(tab)) continue;
+        if (!materializedRef.current.has(tab.id) || suspendedRef.current.has(tab.id)) continue;
+        if (pipTabIdsRef.current.includes(tab.id) || playingMediaRef.current.has(tab.id)) continue;
+        const lastActive = lastTabActiveAtRef.current.get(tab.id);
+        if (lastActive === undefined || now - lastActive < SUSPEND_IDLE_MS) continue;
+        const view = webviewRefs.current.get(tab.id);
+        if (!view?.isAudioPlaying || !view.hasFormInput) continue;
+        void (async () => {
+          if (await view.isAudioPlaying!().catch(() => true)) return;
+          if (await view.hasFormInput!().catch(() => true)) return;
+          if (activeTabIdRef.current === tab.id || suspendedRef.current.has(tab.id)) return;
+          if (view.getScrollPosition) {
+            const position = await view.getScrollPosition().catch(() => null);
+            if (position) suspendedScrollRef.current.set(tab.id, position);
+          }
+          setSuspendedTabIds((current) => {
+            if (current.has(tab.id)) return current;
+            const next = new Set(current);
+            next.add(tab.id);
+            return next;
+          });
+        })();
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const closeTab = useCallback((id: string) => {
     const index = tabs.findIndex((tab) => tab.id === id);
     const closedTab = tabs.find((tab) => tab.id === id);
@@ -1063,6 +1208,21 @@ export default function App() {
       if (id === activeTabId) setActiveTabId(remaining[Math.max(0, index - 1)].id);
     }
     webviewRefs.current.delete(id);
+    playingMediaRef.current.delete(id);
+    lastTabActiveAtRef.current.delete(id);
+    suspendedScrollRef.current.delete(id);
+    setMaterializedTabIds((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+    setSuspendedTabIds((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
     setPipTabIds((current) => current.filter((item) => item !== id));
     setTabMenu((current) => current?.tabId === id ? null : current);
     if (id === activeTabId) {
@@ -1822,6 +1982,22 @@ export default function App() {
       <div className="browser-content">
         {tabs.map((tab) => {
           if (!tab.url || isInternalTab(tab)) return null;
+          // Restored tabs get a webview only after their first activation;
+          // suspended tabs render a placeholder until clicked again.
+          if (!materializedTabIds.has(tab.id)) return null;
+          if (suspendedTabIds.has(tab.id)) {
+            return (
+              <div
+                key={tab.id}
+                className={`tab-suspended-placeholder${tab.id === activeTabId ? ' is-active' : ''}`}
+                role="status"
+              >
+                <Zap size={28} />
+                <p>Вкладка приостановлена, чтобы освободить память</p>
+                <span>Нажмите на вкладку выше, чтобы открыть её снова</span>
+              </div>
+            );
+          }
           if (nativeKind === 'tauri') {
             return (
               <MemoizedTauriWebviewTab
@@ -1849,6 +2025,8 @@ export default function App() {
                 onNewTab={stableOpenNewTab}
                 onNavigate={stableNavigate}
                 openInNewTab={settings.openLinksInNewTab}
+                onReady={stableWebviewReady}
+                onMediaState={stableMediaState}
               />
             );
           }

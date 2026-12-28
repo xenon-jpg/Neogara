@@ -28,6 +28,9 @@ export interface NeogaraBridge {
   openExternal: (url: string) => Promise<void>;
   openDownloadsFolder: () => Promise<void>;
   registerWebview?: (webContentsId: number) => Promise<void>;
+  webviewAudioPlaying?: (webContentsId: number) => Promise<boolean>;
+  webviewHasFormInput?: (webContentsId: number) => Promise<boolean>;
+  webviewScrollPosition?: (webContentsId: number) => Promise<{ x: number; y: number } | null>;
   /** Tauri-only native child-webview commands. Electron uses <webview> instead. */
   createWebview?: (request: NativeWebviewRequest) => Promise<void>;
   destroyWebview?: (label: string) => Promise<void>;
