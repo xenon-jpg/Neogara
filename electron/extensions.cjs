@@ -178,6 +178,25 @@ function iconDataUrl(directory, manifest) {
   }
 }
 
+/** chrome-extension:// URL of the manifest options page (MV2/MV3), if any. */
+function extensionOptionsUrl(id, manifest) {
+  let relative = null;
+  if (typeof manifest?.options_page === 'string') {
+    relative = manifest.options_page;
+  } else if (typeof manifest?.options_ui?.page === 'string') {
+    relative = manifest.options_ui.page;
+  }
+  if (!relative) return undefined;
+  const clean = relative.replace(/^\/+/, '');
+  if (!clean) return undefined;
+  try {
+    const encoded = clean.split('/').map((segment) => encodeURIComponent(decodeURIComponent(segment))).join('/');
+    return `chrome-extension://${id}/${encoded}`;
+  } catch {
+    return undefined;
+  }
+}
+
 function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logger = console, onChange = null } = {}) {
   const statePath = path.join(extensionsDir, 'state.json');
 
@@ -217,6 +236,7 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
       enabled: state[id]?.enabled !== false,
       loaded: sessions.some((session) => Boolean(apiGet(extensionsApi(session), id))),
       icon: iconDataUrl(dir, manifest),
+      optionsUrl: extensionOptionsUrl(id, manifest),
     };
   }
 
@@ -377,6 +397,7 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
 
 module.exports = {
   EXTENSION_ID_PATTERN,
+  extensionOptionsUrl,
   STORE_UPDATE_URL,
   createExtensionManager,
   crxDownloadUrl,

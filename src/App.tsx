@@ -1752,6 +1752,10 @@ export default function App() {
                       setExtensionsPopupOpen(false);
                       openExtensions();
                     }}
+                    onOpenOptions={(url) => {
+                      setExtensionsPopupOpen(false);
+                      stableOpenNewTab(url);
+                    }}
                   />
                 </>
               )}

@@ -11,6 +11,13 @@ describe('resolveAddress', () => {
     expect(resolveAddress('localhost:3000')).toBe('http://localhost:3000/');
   });
 
+  it('keeps valid chrome-extension pages and rejects malformed ones', () => {
+    const id = 'abcdefghijklmnopabcdefghijklmnop';
+    expect(resolveAddress(`chrome-extension://${id}/options.html`)).toBe(`chrome-extension://${id}/options.html`);
+    expect(resolveAddress('chrome-extension://not-an-id/options.html')).toBeNull();
+    expect(resolveAddress('chrome://extensions')).toBeNull();
+  });
+
   it('turns phrases into searches with the selected engine', () => {
     expect(resolveAddress('как работает rust', 'google')).toBe(`https://www.google.com/search?q=${encodeURIComponent('как работает rust')}`);
   });
