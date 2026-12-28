@@ -51,6 +51,8 @@ export interface InstalledExtension {
   loaded: boolean;
   /** Data URL of the manifest icon, when one could be read. */
   icon?: string;
+  /** chrome-extension:// URL of the extension's own settings (options) page. */
+  optionsUrl?: string;
 }
 
 export interface ExtensionActionResult {

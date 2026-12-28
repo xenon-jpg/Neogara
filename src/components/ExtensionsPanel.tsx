@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ExternalLink, Puzzle, Settings2, Trash2 } from 'lucide-react';
+import { ExternalLink, Puzzle, Settings, Settings2, Trash2 } from 'lucide-react';
 import type { InstalledExtension } from '../types';
 
 export const CHROME_WEB_STORE_URL = 'https://chromewebstore.google.com';
@@ -120,7 +120,13 @@ function ExtensionIcon({ item }: { item: InstalledExtension }) {
 }
 
 /** Brave-style puzzle-button popup: quick list, toggles, manage entry point. */
-export function ExtensionsPopup({ onManage }: { onManage: () => void }) {
+export function ExtensionsPopup({
+  onManage,
+  onOpenOptions,
+}: {
+  onManage: () => void;
+  onOpenOptions?: (url: string) => void;
+}) {
   const { supported, items, error, busy, toggle, remove } = useExtensionsBridge();
 
   return (
@@ -147,6 +153,17 @@ export function ExtensionsPopup({ onManage }: { onManage: () => void }) {
                 <strong title={item.name}>{item.name}</strong>
                 <span>{item.version ? `Версия ${item.version}` : 'Версия не указана'}</span>
               </div>
+              {item.enabled && item.optionsUrl && onOpenOptions && (
+                <button
+                  type="button"
+                  className="icon-button subtle"
+                  onClick={() => onOpenOptions(item.optionsUrl as string)}
+                  aria-label={`Настройки: ${item.name}`}
+                  title="Настройки расширения"
+                >
+                  <Settings size={14} />
+                </button>
+              )}
               <button
                 type="button"
                 className="secondary-button extensions-popup-toggle"
@@ -248,6 +265,17 @@ function ExtensionsPanelInner({ onOpenExternal }: ExtensionsPanelProps) {
                     <span className="extensions-id">{item.id}</span>
                   </div>
                   <div className="extensions-item-actions">
+                    {item.enabled && item.optionsUrl && (
+                      <button
+                        type="button"
+                        className="icon-button subtle"
+                        onClick={() => onOpenExternal(item.optionsUrl as string)}
+                        aria-label={`Настройки: ${item.name}`}
+                        title="Настройки расширения"
+                      >
+                        <Settings size={15} />
+                      </button>
+                    )}
                     <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void toggle(item)}>
                       {item.enabled ? 'Выключить' : 'Включить'}
                     </button>

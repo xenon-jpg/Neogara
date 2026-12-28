@@ -48,6 +48,16 @@ export function resolveAddress(input: string, engine: SearchEngine = 'brave'): s
     }
   }
 
+  // Extension pages (options screens) loaded in the same session.
+  if (/^chrome-extension:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      return /^[a-p]{32}$/.test(url.hostname) ? url.toString() : null;
+    } catch {
+      return null;
+    }
+  }
+
   // Reject dangerous or non-web protocols, but allow ordinary search phrases
   // which merely contain a colon (for example, "what: is Rust?").
   if (/^(about|file|javascript|data|chrome|edge|firefox|view-source|mailto|tel):/i.test(value)) return null;
