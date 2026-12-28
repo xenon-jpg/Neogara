@@ -649,7 +649,17 @@ function BrowserTab({ tab, group, active, onSelect, onClose, onOpenMenu }: Brows
       className={`browser-tab ${active ? 'active' : ''} ${tab.incognito ? 'incognito' : ''} ${tab.pinned ? 'pinned' : ''}`}
       role="tab"
       aria-selected={active}
+      data-tab-id={tab.id}
+      title={tab.title || undefined}
       onClick={() => onSelect(tab.id)}
+      onMouseDown={(event) => {
+        // Middle-click closes the tab (like Ctrl+W). preventDefault stops
+        // Chromium autoscroll; auxclick below kept as a fallback.
+        if (event.button === 1) {
+          event.preventDefault();
+          onClose(tab.id);
+        }
+      }}
       onAuxClick={(event) => { if (event.button === 1) onClose(tab.id); }}
       onContextMenu={(event) => { event.preventDefault(); onOpenMenu(tab.id, event.clientX, event.clientY); }}
     >
@@ -1499,6 +1509,16 @@ export default function App() {
     setAddress(displayAddress(activeTab?.url || null));
     setAddressFocused(false);
   }, [activeTabId, activeTab?.url]);
+  // Keep the active tab visible when the strip overflows at extreme counts.
+  useEffect(() => {
+    if (!activeTabId) return;
+    try {
+      const selectorId = CSS.escape(activeTabId);
+      document.querySelector(`[data-tab-id="${selectorId}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch {
+      // scrollIntoView/CSS.escape unavailable (e.g. jsdom tests) — cosmetic only.
+    }
+  }, [activeTabId, tabs.length]);
   useEffect(() => {
     setExtensionsPopupOpen(false);
   }, [activeTabId]);
