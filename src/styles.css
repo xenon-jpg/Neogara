@@ -71,7 +71,14 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .tabstrip { height: 42px; display: flex; align-items: flex-end; padding: 0 10px 0 12px; background: var(--chrome-deep); -webkit-app-region: drag; user-select: none; }
 .tabs { display: flex; align-items: flex-end; align-self: stretch; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
-.browser-tab { position: relative; height: 34px; min-width: 142px; max-width: 218px; flex: 0 1 218px; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 12px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--muted); -webkit-app-region: no-drag; transition: background .18s, color .18s; }
+.browser-tab { position: relative; height: 34px; min-width: 0; max-width: 218px; flex: 1 1 0; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 12px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--muted); -webkit-app-region: no-drag; transition: background .18s, color .18s; container-type: inline-size; }
+/* As tabs squeeze, drop the close button first, then the title (favicon stays). */
+@container (max-width: 118px) {
+  .browser-tab .tab-close { display: none; }
+}
+@container (max-width: 52px) {
+  .browser-tab .tab-title, .browser-tab .tab-loading { display: none; }
+}
 .browser-tab:hover { background: rgba(255, 255, 255, .035); color: var(--text-soft); }
 .browser-tab.active { background: var(--chrome); color: var(--text); border-color: var(--border-soft); }
 :root[data-theme='light'] .browser-tab:hover { background: rgba(30, 35, 50, .045); }
