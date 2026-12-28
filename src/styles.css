@@ -69,9 +69,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .browser-shell { height: 100%; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
 .chrome { position: relative; z-index: 30; flex: none; background: var(--chrome); border-bottom: 1px solid var(--border-soft); }
 .tabstrip { height: 42px; display: flex; align-items: flex-end; padding: 0 10px 0 12px; background: var(--chrome-deep); -webkit-app-region: drag; user-select: none; }
-.tabs { display: flex; align-items: flex-end; align-self: stretch; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tabs { display: flex; flex: 1 1 auto; align-items: flex-end; align-self: stretch; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
-.browser-tab { position: relative; height: 34px; min-width: 0; max-width: 218px; flex: 1 1 0; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 12px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--muted); -webkit-app-region: no-drag; transition: background .18s, color .18s; container-type: inline-size; }
+/* Natural width first (like Chrome): tabs keep their size while they fit
+   and only shrink — evenly — when the strip would overflow. */
+.browser-tab { position: relative; height: 34px; min-width: 0; max-width: 218px; flex: 0 1 218px; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 12px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--muted); -webkit-app-region: no-drag; transition: background .18s, color .18s; container-type: inline-size; }
 /* As tabs squeeze, drop the close button first, then the title (favicon stays). */
 @container (max-width: 118px) {
   .browser-tab .tab-close { display: none; }
@@ -144,6 +146,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .browser-content { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--content); }
 .page-frame { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; border: 0; visibility: hidden; opacity: 0; pointer-events: none; }
 .page-frame.is-active { visibility: visible; opacity: 1; pointer-events: auto; }
+.tab-suspended-placeholder { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; color: var(--muted); text-align: center; visibility: hidden; opacity: 0; pointer-events: none; }
+.tab-suspended-placeholder.is-active { visibility: visible; opacity: 1; }
+.tab-suspended-placeholder p { margin: 0; color: var(--text-soft); font-size: 15px; }
+.tab-suspended-placeholder span { font-size: 13px; }
 .iframe-frame { background: white; }
 
 /* Start page */

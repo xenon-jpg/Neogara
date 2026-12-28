@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
@@ -40,22 +41,232 @@ function crxDownloadUrl(id) {
   return `${STORE_UPDATE_URL}?response=redirect&prodversion=${chromeVersion()}&x=${x}&acceptformat=crx3,crx2&nack_enabled=false`;
 }
 
-/** Returns the ZIP payload of a CRX2/CRX3 package, without its signed header. */
-function crxZipPayload(buffer) {
+function readProtoVarint(buffer, offset) {
+  let result = 0n;
+  let shift = 0n;
+  let pos = offset;
+  while (pos < buffer.length) {
+    const byte = buffer[pos++];
+    result |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) break;
+    shift += 7n;
+    if (shift > 63n) throw new Error('Некорректный заголовок CRX (varint)');
+  }
+  if (pos >= buffer.length && buffer[pos - 1] > 0x7f) throw new Error('Некорректный заголовок CRX (varint)');
+  return { value: Number(result), next: pos };
+}
+
+function parseProtoFields(buffer) {
+  const fields = [];
+  let pos = 0;
+  while (pos < buffer.length) {
+    const tag = readProtoVarint(buffer, pos);
+    pos = tag.next;
+    const field = Math.floor(tag.value / 8);
+    const wire = tag.value % 8;
+    if (wire === 0) {
+      const parsed = readProtoVarint(buffer, pos);
+      pos = parsed.next;
+      fields.push({ field, wire, value: parsed.value });
+    } else if (wire === 2) {
+      const length = readProtoVarint(buffer, pos);
+      pos = length.next;
+      if (pos + length.value > buffer.length) throw new Error('Некорректный заголовок CRX (длина)');
+      fields.push({ field, wire, value: buffer.subarray(pos, pos + length.value) });
+      pos += length.value;
+    } else if (wire === 1) {
+      pos += 8;
+      fields.push({ field, wire });
+    } else if (wire === 5) {
+      pos += 4;
+      fields.push({ field, wire });
+    } else {
+      throw new Error(`Неподдерживаемый тип поля в заголовке CRX: ${wire}`);
+    }
+  }
+  return fields;
+}
+
+function crxIdFromPublicKey(publicKeyDer) {
+  return crypto.createHash('sha256').update(publicKeyDer).digest().subarray(0, 16);
+}
+
+function extensionIdFromCrxId(crxId) {
+  return [...crxId].map((byte) => String.fromCharCode(0x61 + (byte >> 4)) + String.fromCharCode(0x61 + (byte & 0x0f))).join('');
+}
+
+function assertExpectedExtensionId(crxId, expectedId, format) {
+  if (!expectedId) return;
+  if (extensionIdFromCrxId(crxId) !== expectedId) {
+    throw new Error(`${format}: подпись принадлежит другому расширению`);
+  }
+}
+
+/** Verifies a CRX3 header and returns the offset where the ZIP payload starts. */
+function verifyCrx3(buffer, expectedId) {
+  const headerLength = buffer.readUInt32LE(8);
+  const headerEnd = 12 + headerLength;
+  if (headerEnd > buffer.length) throw new Error('Повреждённый пакет CRX3');
+  const fields = parseProtoFields(buffer.subarray(12, headerEnd));
+  const proofs = [];
+  let signedHeaderData = null;
+  for (const field of fields) {
+    if (field.field === 2 && field.wire === 2) {
+      const inner = parseProtoFields(field.value);
+      const publicKey = inner.find((entry) => entry.field === 1 && entry.wire === 2)?.value;
+      const signature = inner.find((entry) => entry.field === 2 && entry.wire === 2)?.value;
+      if (publicKey && signature) {
+        proofs.push({ publicKey: Buffer.from(publicKey), signature: Buffer.from(signature) });
+      }
+    } else if (field.field === 10000 && field.wire === 2) {
+      signedHeaderData = Buffer.from(field.value);
+    }
+  }
+  if (proofs.length === 0 || !signedHeaderData) {
+    throw new Error('CRX3: пакет не содержит доказательств подписи');
+  }
+  const crxId = parseProtoFields(signedHeaderData).find((entry) => entry.field === 1 && entry.wire === 2)?.value;
+  if (!crxId || crxId.length !== 16) throw new Error('CRX3: некорректные подписанные данные');
+  const expectedCrxId = Buffer.from(crxId);
+  assertExpectedExtensionId(expectedCrxId, expectedId, 'CRX3');
+
+  // Chromium signs: magic || version || header_length || signed_header_data.
+  const signedBytes = Buffer.concat([buffer.subarray(0, 12), signedHeaderData]);
+  for (const proof of proofs) {
+    if (!crxIdFromPublicKey(proof.publicKey).equals(expectedCrxId)) continue;
+    let key;
+    try {
+      key = crypto.createPublicKey({ key: proof.publicKey, format: 'der', type: 'spki' });
+    } catch {
+      continue;
+    }
+    const candidates = [];
+    if (key.asymmetricKeyType === 'ec') {
+      candidates.push({ dsaEncoding: 'ieee-p1363' });
+    } else if (key.asymmetricKeyType === 'rsa') {
+      candidates.push(
+        { padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 },
+        { padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: crypto.constants.RSA_PSS_SALTLEN_AUTO },
+        { padding: crypto.constants.RSA_PKCS1_PADDING },
+      );
+    }
+    for (const options of candidates) {
+      try {
+        if (crypto.verify('sha256', signedBytes, { key, ...options }, proof.signature)) {
+          return headerEnd;
+        }
+      } catch {
+        // Try the next candidate scheme.
+      }
+    }
+  }
+  throw new Error('Подпись CRX3 не прошла проверку');
+}
+
+/** Verifies a CRX2 header (RSA/SHA-1 over the ZIP) and returns the ZIP offset. */
+function verifyCrx2(buffer, expectedId) {
+  const publicKeyLength = buffer.readUInt32LE(8);
+  const signatureLength = buffer.readUInt32LE(12);
+  const signatureStart = 16 + publicKeyLength;
+  const zipStart = signatureStart + signatureLength;
+  if (zipStart > buffer.length) throw new Error('Повреждённый пакет CRX2');
+  const publicKeyDer = Buffer.from(buffer.subarray(16, signatureStart));
+  assertExpectedExtensionId(crxIdFromPublicKey(publicKeyDer), expectedId, 'CRX2');
+  const key = crypto.createPublicKey({ key: publicKeyDer, format: 'der', type: 'spki' });
+  const signature = buffer.subarray(signatureStart, zipStart);
+  const verified = crypto.verify(
+    'sha1',
+    buffer.subarray(zipStart),
+    { key, padding: crypto.constants.RSA_PKCS1_PADDING },
+    signature,
+  );
+  if (!verified) throw new Error('Подпись CRX2 не прошла проверку');
+  return zipStart;
+}
+
+/**
+ * Verifies the publisher signature of a CRX2/CRX3 package (and, when given,
+ * that it belongs to the expected extension ID), then returns the ZIP payload.
+ * Throws when the signature is missing or invalid — callers must not unpack
+ * unverified packages.
+ */
+function crxZipPayload(buffer, expectedId = null) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12 || buffer.toString('ascii', 0, 4) !== 'Cr24') {
     throw new Error('Загруженный файл не является пакетом CRX');
   }
   const version = buffer.readUInt32LE(4);
   let offset;
   if (version === 3) {
-    offset = 12 + buffer.readUInt32LE(8);
+    offset = verifyCrx3(buffer, expectedId);
   } else if (version === 2) {
-    offset = 16 + buffer.readUInt32LE(8) + buffer.readUInt32LE(12);
+    offset = verifyCrx2(buffer, expectedId);
   } else {
     throw new Error(`Неподдерживаемая версия CRX: ${version}`);
   }
   if (offset >= buffer.length) throw new Error('Повреждённый пакет CRX');
   return buffer.subarray(offset);
+}
+
+/** Extracts codebase/hash from an Omaha updatecheck response, if present. */
+function parseStoreUpdateCheck(xml) {
+  if (typeof xml !== 'string') return null;
+  const tag = xml.match(/<updatecheck\b[^>]*>/i)?.[0];
+  if (!tag) return null;
+  const attr = (name) => tag.match(new RegExp(`${name}="([^"]*)"`, 'i'))?.[1] ?? null;
+  const status = attr('status');
+  const codebase = attr('codebase');
+  const hash = attr('hash');
+  if (!codebase || !hash || (status && status !== 'ok')) return null;
+  return { codebase, hash };
+}
+
+/**
+ * Downloads a CRX from the store. Preferred path is the Omaha XML API,
+ * which pins the SHA-256 of the whole CRX file (CRX3 signatures cover the
+ * header, not the payload, so the hash is what binds the ZIP bytes to the
+ * store's response). A hash mismatch fails closed. When the XML endpoint
+ * is unavailable we fall back to the redirect download, which still gets
+ * full publisher-signature verification in crxZipPayload.
+ */
+async function downloadCrx(id, doFetch, logger = console) {
+  try {
+    const body =
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<gupdate xmlns="" protocol="2.0" version="1.3">` +
+      `<app appid="${id}"><version>0</version><updatecheck/></app></gupdate>`;
+    const response = await doFetch(STORE_UPDATE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/xml', 'User-Agent': storeUserAgent() },
+      body,
+      redirect: 'follow',
+    });
+    if (response.ok) {
+      const info = parseStoreUpdateCheck(await response.text());
+      if (info) {
+        const fileResponse = await doFetch(info.codebase, {
+          headers: { 'User-Agent': storeUserAgent() },
+          redirect: 'follow',
+        });
+        if (!fileResponse.ok) throw new Error(`HTTP ${fileResponse.status}`);
+        const bytes = Buffer.from(await fileResponse.arrayBuffer());
+        const actualHash = crypto.createHash('sha256').update(bytes).digest('hex');
+        if (actualHash.toLowerCase() !== info.hash.trim().toLowerCase()) {
+          throw new Error('Хэш CRX не совпал с хэшем из ответа магазина');
+        }
+        return bytes;
+      }
+      logger.warn?.('Neogara: store XML response has no codebase/hash; falling back to redirect download');
+    }
+  } catch (error) {
+    if (error.message?.startsWith('Хэш CRX')) throw error;
+    logger.warn?.(`Neogara: store XML download failed (${error.message}); falling back to redirect download`);
+  }
+  const response = await doFetch(crxDownloadUrl(id), {
+    headers: { 'User-Agent': storeUserAgent() },
+    redirect: 'follow',
+  });
+  if (!response.ok) throw new Error(`Chrome Web Store вернул HTTP ${response.status}`);
+  return Buffer.from(await response.arrayBuffer());
 }
 
 /**
@@ -348,21 +559,20 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
     const doFetch = fetchImpl ?? globalThis.fetch;
     if (typeof doFetch !== 'function') return { ok: false, error: 'Сеть недоступна в main-процессе' };
     fs.mkdirSync(extensionsDir, { recursive: true });
-    let response;
+    let crxBytes;
     try {
-      response = await doFetch(crxDownloadUrl(id), {
-        headers: { 'User-Agent': STORE_USER_AGENT },
-        redirect: 'follow',
-      });
+      crxBytes = await downloadCrx(id, doFetch, logger);
     } catch (error) {
-      return { ok: false, error: `Не удалось скачать расширение: ${error.message}` };
-    }
-    if (!response.ok) {
-      return { ok: false, error: `Chrome Web Store вернул HTTP ${response.status}` };
+      return {
+        ok: false,
+        error: error.message?.startsWith('Хэш CRX')
+          ? error.message
+          : `Не удалось скачать расширение: ${error.message}`,
+      };
     }
     const temporaryDir = path.join(extensionsDir, `.install-${id}-${Date.now()}`);
     try {
-      const payload = crxZipPayload(Buffer.from(await response.arrayBuffer()));
+      const payload = crxZipPayload(crxBytes, id);
       fs.mkdirSync(temporaryDir, { recursive: true });
       unzipToDirectory(payload, temporaryDir);
       if (!fs.existsSync(path.join(temporaryDir, 'manifest.json'))) {
@@ -448,7 +658,9 @@ module.exports = {
   createExtensionManager,
   crxDownloadUrl,
   crxZipPayload,
+  downloadCrx,
   manifestPermissions,
+  parseStoreUpdateCheck,
   parseExtensionId,
   unzipToDirectory,
 };

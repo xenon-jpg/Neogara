@@ -257,6 +257,8 @@ function wrapBlocker(blocker) {
   return blocker;
 }
 
+const AD_BLOCK_CACHE_TTL = 24 * 60 * 60 * 1000;
+
 function adBlockerCache(kind = 'primary') {
   return {
     path: path.join(app.getPath('userData'), kind === 'incognito' ? 'brave-adblock-incognito-engine.bin' : 'brave-adblock-engine.bin'),
@@ -324,22 +326,24 @@ async function fetchAdBlockList(url) {
   }
 }
 
-async function loadFullAdBlocker() {
+async function loadAdBlockerFromCache() {
   const primaryCache = adBlockerCache('primary');
   const incognitoCache = adBlockerCache('incognito');
-  try {
-    const [primaryCached, incognitoCached] = await Promise.all([
-      primaryCache.read(primaryCache.path),
-      incognitoCache.read(incognitoCache.path),
-    ]);
-    return {
-      primary: ElectronBlocker.deserialize(primaryCached),
-      incognito: ElectronBlocker.deserialize(incognitoCached),
-    };
-  } catch {
-    // Missing, expired, or incompatible caches are rebuilt from the lists.
-  }
+  const [primaryCached, incognitoCached, stat] = await Promise.all([
+    primaryCache.read(primaryCache.path),
+    incognitoCache.read(incognitoCache.path),
+    fs.promises.stat(primaryCache.path),
+  ]);
+  return {
+    primary: ElectronBlocker.deserialize(primaryCached),
+    incognito: ElectronBlocker.deserialize(incognitoCached),
+    ageMs: Date.now() - stat.mtimeMs,
+  };
+}
 
+async function fetchFullAdBlocker() {
+  const primaryCache = adBlockerCache('primary');
+  const incognitoCache = adBlockerCache('incognito');
   const lists = await Promise.all(AD_BLOCK_LISTS.map(fetchAdBlockList));
   if (!lists.some(Boolean)) throw new Error('No ad blocker lists could be downloaded');
 
@@ -384,12 +388,33 @@ async function initializeAdBlocker() {
     console.warn('Neogara: offline ad blocker could not be initialized', error);
   }
 
+  // A cached engine of any age beats the 12-domain fallback. Only when it
+  // is older than the TTL do we re-download the lists (in the background);
+  // a failed refresh keeps the stale engine instead of freezing forever.
+  let cached = null;
   try {
-    replaceAdBlocker(await loadFullAdBlocker());
-  } catch (error) {
-    // The fallback remains active when a list or the network is unavailable.
-    console.warn('Neogara: full ad blocker lists could not be loaded; using fallback', error);
+    cached = await loadAdBlockerFromCache();
+  } catch {
+    cached = null;
   }
+  if (cached) {
+    replaceAdBlocker(cached);
+    if (cached.ageMs <= AD_BLOCK_CACHE_TTL) return;
+  }
+
+  // Download the full lists in the background; the cached engine (any age)
+  // or the offline fallback stays active meanwhile, and a failed download
+  // never replaces a working engine with nothing.
+  void fetchFullAdBlocker()
+    .then((fresh) => replaceAdBlocker(fresh))
+    .catch((error) => {
+      console.warn(
+        cached
+          ? 'Neogara: ad blocker list refresh failed; keeping the stale cached engine'
+          : 'Neogara: full ad blocker lists could not be loaded; using fallback',
+        error,
+      );
+    });
 }
 
 function permissionSite(webContentsValue, requestingOrigin, details) {
@@ -1113,6 +1138,61 @@ ipcMain.handle('webview:register', (event, webContentsId) => {
     sendOpenWindow(webContentsId, url);
     return { action: 'deny' };
   });
+});
+
+// Probes for idle-tab suspension. Main-renderer only; failures fail safe
+// (audio/form checks report "busy" so the tab is never suspended blindly).
+ipcMain.handle('webview:audio-playing', (event, webContentsId) => {
+  if (!isMainRenderer(event)) return false;
+  try {
+    const contents = webContents.fromId(Number(webContentsId));
+    return Boolean(contents && !contents.isDestroyed() && contents.isAudioPlaying?.());
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('webview:has-form-input', async (event, webContentsId) => {
+  if (!isMainRenderer(event)) return false;
+  let contents;
+  try {
+    contents = webContents.fromId(Number(webContentsId));
+  } catch {
+    return false;
+  }
+  if (!contents || contents.isDestroyed()) return false;
+  try {
+    return Boolean(await contents.executeJavaScript(`(() => {
+      const fields = document.querySelectorAll('input, textarea, select, [contenteditable="true"]');
+      for (const field of fields) {
+        if (field.type === 'hidden' || field.disabled || field.readOnly) continue;
+        const value = 'value' in field ? field.value : field.textContent;
+        if (value && String(value).trim()) return true;
+      }
+      return false;
+    })()`, true));
+  } catch {
+    return true;
+  }
+});
+
+ipcMain.handle('webview:scroll-position', async (event, webContentsId) => {
+  if (!isMainRenderer(event)) return null;
+  let contents;
+  try {
+    contents = webContents.fromId(Number(webContentsId));
+  } catch {
+    return null;
+  }
+  if (!contents || contents.isDestroyed()) return null;
+  try {
+    const position = await contents.executeJavaScript('({ x: window.scrollX, y: window.scrollY })', true);
+    return position && Number.isFinite(position.x) && Number.isFinite(position.y)
+      ? { x: position.x, y: position.y }
+      : null;
+  } catch {
+    return null;
+  }
 });
 
 ipcMain.handle('window:minimize', () => mainWindow?.minimize());
