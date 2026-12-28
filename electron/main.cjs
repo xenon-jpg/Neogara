@@ -579,6 +579,11 @@ app.whenReady().then(() => {
     extensionsDir: path.join(app.getPath('userData'), 'extensions'),
     sessions: [session.defaultSession, browserSession],
     logger: console,
+    onChange: () => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send('extensions:changed');
+      }
+    },
   });
   void extensionManager.loadEnabledOnStartup().catch((error) => {
     console.warn('Neogara: could not load stored extensions', error);
@@ -704,6 +709,30 @@ ipcMain.handle('extensions:set-enabled', async (_event, payload) => {
     return { ok: false, error: 'Некорректный запрос' };
   }
   return extensionManager.setEnabled(payload.id, payload.enabled);
+});
+
+// The guest preload turns the Web Store's disabled "Add to Chrome" button
+// into a Neogara install button. Only a registered guest currently showing a
+// chromewebstore.google.com page may use this channel.
+ipcMain.handle('extensions:install-from-store', async (event, input) => {
+  if (!extensionManager) return { ok: false, error: 'Расширения недоступны' };
+  if (typeof input !== 'string' || !input.trim()) return { ok: false, error: 'Некорректный ID расширения' };
+  let senderUrl = '';
+  try {
+    senderUrl = event.senderFrame?.url || event.sender?.getURL?.() || '';
+  } catch {
+    senderUrl = '';
+  }
+  let hostname = '';
+  try {
+    hostname = new URL(senderUrl).hostname;
+  } catch {
+    hostname = '';
+  }
+  if (hostname !== 'chromewebstore.google.com' || !isRegisteredGuestSender(event)) {
+    return { ok: false, error: 'Установка доступна только со страницы Chrome Web Store' };
+  }
+  return extensionManager.install(input);
 });
 
 ipcMain.handle('extensions:remove', async (_event, id) => {

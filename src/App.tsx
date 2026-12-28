@@ -30,7 +30,7 @@ import {
 import StartPage from './components/StartPage';
 import { BookmarksPanel, DownloadsPanel, HistoryPanel, SettingsPanel } from './components/Panels';
 import PermissionsPanel from './components/PermissionsPanel';
-import ExtensionsPanel from './components/ExtensionsPanel';
+import ExtensionsPanel, { ExtensionsPopup } from './components/ExtensionsPanel';
 import ReaderView from './components/ReaderView';
 import TabContextMenu from './components/TabContextMenu';
 import TabSearch from './components/TabSearch';
@@ -686,6 +686,7 @@ export default function App() {
   const [readerContent, setReaderContent] = useState<ReaderContent | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [extensionsPopupOpen, setExtensionsPopupOpen] = useState(false);
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -720,7 +721,7 @@ export default function App() {
   // Native child webviews are separate OS widgets. Hide them whenever a React
   // overlay would otherwise be covered by the widget, not just by CSS z-index.
   const nativeOverlay = Boolean(
-    panel || tabSearchOpen || tabMenu || isInternalTab(activeTab) || activeTab?.error || (activeTab?.readingMode && activeTab.url),
+    panel || tabSearchOpen || tabMenu || extensionsPopupOpen || isInternalTab(activeTab) || activeTab?.error || (activeTab?.readingMode && activeTab.url),
   );
 
   const notify = useCallback((message: string) => {
@@ -1498,6 +1499,10 @@ export default function App() {
     setAddress(displayAddress(activeTab?.url || null));
     setAddressFocused(false);
   }, [activeTabId, activeTab?.url]);
+  useEffect(() => {
+    setExtensionsPopupOpen(false);
+  }, [activeTabId]);
+
   // Update banner: the desktop updater reports a found/downloaded update.
   // "Позже" only hides it for this launch — the check runs again next start.
   useEffect(() => {
@@ -1737,7 +1742,20 @@ export default function App() {
             <IconButton label={`История (${shortcutLabel(settings.shortcuts.history)})`} onClick={() => setPanel(panel === 'history' ? null : 'history')} active={panel === 'history'}><History size={18} /></IconButton>
             <IconButton label="Закладки" onClick={() => setPanel(panel === 'bookmarks' ? null : 'bookmarks')} active={panel === 'bookmarks'}><BookmarkIcon size={18} /></IconButton>
             <IconButton label="Загрузки" onClick={() => setPanel(panel === 'downloads' ? null : 'downloads')} active={panel === 'downloads'}><Download size={18} /></IconButton>
-            <IconButton label="Расширения" onClick={openExtensions} active={isExtensionsTab(activeTab)}><Puzzle size={18} /></IconButton>
+            <span className="extensions-popup-wrap">
+              <IconButton label="Расширения" onClick={() => setExtensionsPopupOpen((open) => !open)} active={extensionsPopupOpen || isExtensionsTab(activeTab)}><Puzzle size={18} /></IconButton>
+              {extensionsPopupOpen && (
+                <>
+                  <div className="extensions-popup-scrim" onClick={() => setExtensionsPopupOpen(false)} />
+                  <ExtensionsPopup
+                    onManage={() => {
+                      setExtensionsPopupOpen(false);
+                      openExtensions();
+                    }}
+                  />
+                </>
+              )}
+            </span>
             <IconButton label={`Настройки (${shortcutLabel(settings.shortcuts.settings)})`} onClick={openSettings} active={isSettingsTab(activeTab)}><SettingsIcon size={18} /></IconButton>
           </div>
         </div>

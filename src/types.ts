@@ -49,6 +49,8 @@ export interface InstalledExtension {
   version: string;
   enabled: boolean;
   loaded: boolean;
+  /** Data URL of the manifest icon, when one could be read. */
+  icon?: string;
 }
 
 export interface ExtensionActionResult {
