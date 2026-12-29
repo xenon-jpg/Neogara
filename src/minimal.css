@@ -103,6 +103,7 @@
   z-index: 1;
   top: calc(50% - 168px);
   left: 50%;
+  display: block;
   width: 168px;
   height: auto;
   transform: translateX(-50%);

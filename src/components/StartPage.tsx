@@ -1,6 +1,5 @@
 import { useRef, type FormEvent } from 'react';
 import { Search } from 'lucide-react';
-import { LogoMark } from './Logo';
 
 interface StartPageProps {
   onNavigate: (value: string) => void;
@@ -32,7 +31,7 @@ export default function StartPage({ onNavigate }: StartPageProps) {
           spellCheck={false}
         />
       </form>
-      <LogoMark className="start-page-eye" />
+      <img className="start-page-eye" src="/eye.png" alt="" aria-hidden="true" draggable={false} />
     </main>
   );
 }
