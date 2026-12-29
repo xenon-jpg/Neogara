@@ -763,6 +763,46 @@ ipcMain.handle('incognito:clear', () => clearIncognitoData());
 ipcMain.handle('update:apply', () => Boolean(autoUpdateController?.applyUpdate?.()));
 ipcMain.handle('update:defer', () => true);
 
+ipcMain.handle('extensions:open-options', async (event, id) => {
+  if (!extensionManager || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+    return { ok: false, error: 'Окно настроек расширения недоступно' };
+  }
+  const url = extensionManager.getOptionsUrl(id);
+  if (!url) return { ok: false, error: 'У этого расширения нет доступной страницы настроек' };
+
+  const optionsWindow = new BrowserWindow({
+    parent: mainWindow,
+    width: 1040,
+    height: 760,
+    minWidth: 640,
+    minHeight: 480,
+    show: false,
+    backgroundColor: '#17191d',
+    title: 'Настройки расширения',
+    webPreferences: {
+      partition: 'persist:neogara',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  optionsWindow.once('ready-to-show', () => optionsWindow.show());
+  optionsWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (target.startsWith('http://') || target.startsWith('https://')) {
+      void shell.openExternal(target);
+    }
+    return { action: 'deny' };
+  });
+  try {
+    await optionsWindow.loadURL(url);
+    return { ok: true };
+  } catch (error) {
+    if (!optionsWindow.isDestroyed()) optionsWindow.destroy();
+    console.warn('Neogara: failed to open extension options', error);
+    return { ok: false, error: 'Не удалось открыть настройки расширения' };
+  }
+});
+
 ipcMain.handle('extensions:list', async () => (extensionManager ? extensionManager.list() : []));
 
 ipcMain.handle('extensions:install', async (_event, payload) => {
