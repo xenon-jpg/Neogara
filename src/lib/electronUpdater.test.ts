@@ -143,11 +143,13 @@ describe('Electron automatic updates', () => {
     };
     let scheduled: (() => void) | undefined;
     const logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
+    const onState = vi.fn();
     const controller = await startElectronAutoUpdate({
       app: { isPackaged: true },
       platform: 'win32',
       env: { NEOGARA_GITHUB_TOKEN: 'test-token' },
       logger,
+      onState,
       autoUpdater: updater,
       setTimeoutFn: (callback: () => void) => {
         scheduled = callback;
@@ -172,6 +174,8 @@ describe('Electron automatic updates', () => {
     scheduled?.();
     await Promise.resolve();
     expect(updater.checkForUpdates).toHaveBeenCalledTimes(2);
+    listeners.get('update-downloaded')?.({ version: '9.9.9' });
+    expect(onState).toHaveBeenCalledWith({ version: '9.9.9', downloaded: true });
     controller.stop();
   });
 });

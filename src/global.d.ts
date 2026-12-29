@@ -14,6 +14,7 @@ import type {
   SitePermissionMap,
   ExtensionActionResult,
   InstalledExtension,
+  UpdateInfo,
 } from './types';
 
 export interface NeogaraBridge {
@@ -61,6 +62,8 @@ export interface NeogaraBridge {
   installExtension?: (input: string, enableAfterInstall?: boolean) => Promise<ExtensionActionResult>;
   setExtensionEnabled?: (id: string, enabled: boolean) => Promise<ExtensionActionResult>;
   removeExtension?: (id: string) => Promise<ExtensionActionResult>;
+  onUpdateAvailable?: (callback: (info: UpdateInfo) => void) => () => void;
+  applyUpdate?: () => Promise<boolean>;
   onExtensionsChanged?: (callback: () => void) => () => void;
   onTabEvent?: (callback: (event: NeogaraTabEvent) => void) => () => void;
   onOpenWindow?: (callback: (event: NeogaraOpenWindowEvent) => void) => () => void;

@@ -41,6 +41,12 @@ contextBridge.exposeInMainWorld('neogara', {
     ipcRenderer.on('extensions:changed', listener);
     return () => ipcRenderer.removeListener('extensions:changed', listener);
   },
+  onUpdateAvailable: (callback) => {
+    const listener = (_event, info) => callback(info);
+    ipcRenderer.on('update:state', listener);
+    return () => ipcRenderer.removeListener('update:state', listener);
+  },
+  applyUpdate: () => ipcRenderer.invoke('update:apply'),
   onOpenWindow: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('webview:open-window', listener);

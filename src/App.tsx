@@ -85,6 +85,7 @@ import type {
   SitePermissionKey,
   SitePermissionMap,
   Tab,
+  UpdateInfo,
   TabGroup,
 } from './types';
 
@@ -759,6 +760,7 @@ export default function App() {
   const [readerContent, setReaderContent] = useState<ReaderContent | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuView, setMenuView] = useState<'main' | 'extensions'>('main');
+  const [readyUpdateVersion, setReadyUpdateVersion] = useState<string | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const closeBrowserMenu = useCallback(() => {
     setMenuOpen(false);
@@ -782,6 +784,20 @@ export default function App() {
       ?.querySelector<HTMLElement>('.browser-menu-item:not(:disabled), .browser-menu-back');
     first?.focus();
   }, [menuOpen, menuView]);
+
+  // Silent-update indicator: the desktop updater reports only a finished
+  // download. The UI shows a dot on the menu button — never a banner.
+  useEffect(() => {
+    const bridge = window.neogara;
+    if (!bridge?.onUpdateAvailable) return;
+    return bridge.onUpdateAvailable((info) => {
+      if (info?.downloaded) setReadyUpdateVersion(info.version || '');
+    });
+  }, []);
+
+  const applyReadyUpdate = useCallback(() => {
+    void window.neogara?.applyUpdate?.().catch(() => undefined);
+  }, []);
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -1933,10 +1949,10 @@ export default function App() {
               <button
                 type="button"
                 ref={menuButtonRef}
-                className={`icon-button browser-menu-button${menuOpen ? ' active' : ''}`}
-                aria-label="Меню"
+                className={`icon-button browser-menu-button${menuOpen ? ' active' : ''}${readyUpdateVersion !== null ? ' has-update' : ''}`}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
+                aria-label={readyUpdateVersion !== null ? 'Меню (обновление готово)' : 'Меню'}
                 title="Меню"
                 onClick={toggleBrowserMenu}
               >
@@ -1964,6 +1980,19 @@ export default function App() {
                       </>
                     ) : (
                       <>
+                        {readyUpdateVersion !== null && (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="browser-menu-item browser-menu-update"
+                              onClick={() => { applyReadyUpdate(); closeBrowserMenu(); }}
+                            >
+                              <RotateCw size={16} />{`Обновление${readyUpdateVersion ? ` ${readyUpdateVersion}` : ''} готово`}<span className="menu-item-hint">при закрытии</span>
+                            </button>
+                            <div className="browser-menu-divider" role="separator" />
+                          </>
+                        )}
                         <button
                           type="button"
                           role="menuitem"

@@ -75,7 +75,7 @@ function createRedactingLogger(logger, token) {
   return result;
 }
 
-function configureAutoUpdater(autoUpdater, logger, token = '') {
+function configureAutoUpdater(autoUpdater, logger, token = '', onState = null) {
   autoUpdater.autoDownload = true;
   // Silent by design: the downloaded NSIS installer is applied while the
   // app exits, and the new version relaunches — no banner, no prompts.
@@ -98,6 +98,9 @@ function configureAutoUpdater(autoUpdater, logger, token = '') {
   });
   autoUpdater.on('update-downloaded', (info) => {
     safeLogger.info(`Neogara update ${info?.version || ''} downloaded; it will be installed on exit`);
+    // Quiet indicator only: the renderer shows a dot on the menu button.
+    // No banner, no OS notification, no prompt.
+    onState?.({ version: info?.version || '', downloaded: true });
   });
 }
 
@@ -113,6 +116,7 @@ async function startElectronAutoUpdate({
   autoUpdater: providedUpdater,
   initialDelay = DEFAULT_INITIAL_DELAY,
   checkInterval = DEFAULT_CHECK_INTERVAL,
+  onState = null,
   setTimeoutFn = setTimeout,
   clearTimeoutFn = clearTimeout,
   setIntervalFn = setInterval,
@@ -141,7 +145,7 @@ async function startElectronAutoUpdate({
     }
   }
 
-  configureAutoUpdater(autoUpdater, logger, token);
+  configureAutoUpdater(autoUpdater, logger, token, onState);
   // Override the feed baked into app-update.yml: authenticated private feed
   // when a token is configured, public feed otherwise.
   autoUpdater.setFeedURL?.(githubFeedOptions(token));
@@ -178,6 +182,16 @@ async function startElectronAutoUpdate({
     started: true,
     authenticated: Boolean(token),
     check,
+    // Optional manual apply from the menu indicator: restart into the
+    // downloaded update right now instead of waiting for the next quit.
+    applyUpdate: () => {
+      try {
+        autoUpdater.quitAndInstall(false, true);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     stop: () => {
       stopped = true;
       clearTimeoutFn(initialTimer);
