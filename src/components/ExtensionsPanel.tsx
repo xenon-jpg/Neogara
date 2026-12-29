@@ -147,7 +147,7 @@ export function ExtensionsPopup({
   onOpenOptions,
 }: {
   onManage: () => void;
-  onOpenOptions?: (url: string) => void;
+  onOpenOptions?: (id: string) => void;
 }) {
   const { supported, items, error, busy, toggle, remove } = useExtensionsBridge();
 
