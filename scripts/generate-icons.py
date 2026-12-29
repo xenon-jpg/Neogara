@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerates every app icon from the master logo in assets/app-logo.png.
 
-The ASCII-art logo is cropped to its content, fitted onto a black square
+The eye logo is cropped to its content, fitted onto a black square
 canvas and masked with rounded corners. Run after replacing the master;
 Pillow is required (already declared in the repo dev requirements).
 """

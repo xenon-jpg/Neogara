@@ -1,6 +1,6 @@
 import { useRef, type FormEvent } from 'react';
 import { Search } from 'lucide-react';
-import CrimsonEye from './CrimsonEye';
+import { LogoMark } from './Logo';
 
 interface StartPageProps {
   onNavigate: (value: string) => void;
@@ -32,7 +32,7 @@ export default function StartPage({ onNavigate }: StartPageProps) {
           spellCheck={false}
         />
       </form>
-      <CrimsonEye />
+      <LogoMark className="start-page-eye" />
     </main>
   );
 }

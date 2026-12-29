@@ -7,6 +7,8 @@ import { DEFAULT_PERMISSION_DEFAULTS } from '../lib/permissions';
 
 const settings: Settings = {
   theme: 'dark',
+  accentColor: '',
+  surfaceColor: '',
   searchEngine: 'brave',
   adBlocker: true,
   adBlockExceptions: [],

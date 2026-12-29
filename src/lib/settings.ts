@@ -5,10 +5,13 @@ import {
   normalizePermissionDefaults,
 } from './permissions';
 import { DEFAULT_SHORTCUTS, normalizeShortcutMap } from './shortcuts';
+import { normalizeHexColor } from './theme';
 import type { Settings, Theme } from '../types';
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
+  accentColor: '',
+  surfaceColor: '',
   searchEngine: 'brave',
   adBlocker: true,
   adBlockExceptions: [],
@@ -75,6 +78,8 @@ export function normalizeSettings(value: unknown): Settings {
 
   return {
     theme,
+    accentColor: normalizeHexColor(stored.accentColor) ?? '',
+    surfaceColor: normalizeHexColor(stored.surfaceColor) ?? '',
     searchEngine,
     adBlocker: booleanSetting(stored.adBlocker, DEFAULT_SETTINGS.adBlocker),
     adBlockExceptions: normalizeAdBlockExceptions(stored.adBlockExceptions),

@@ -5,10 +5,6 @@ import App, { loadTabs } from './App';
 import { createDefaultSettings } from './lib/settings';
 import type { Tab } from './types';
 
-vi.mock('./components/CrimsonEye', () => ({
-  default: () => <div data-testid="crimson-eye" />,
-}));
-
 beforeEach(() => {
   localStorage.clear();
   document.documentElement.removeAttribute('data-theme');
@@ -76,7 +72,8 @@ describe('App settings persistence and effects', () => {
 
   it('persists controls changed in the settings panel', async () => {
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Меню' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Настройки/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Светлая' }));
     await waitFor(() => expect(savedSettings().theme).toBe('light'));
     expect(document.documentElement.dataset.theme).toBe('light');
@@ -88,7 +85,8 @@ describe('App settings persistence and effects', () => {
 
   it('uses the selected search engine for a new start-page query', async () => {
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Меню' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Настройки/ }));
     fireEvent.change(screen.getByLabelText('Поисковая система'), { target: { value: 'google' } });
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть настройки' }));
 
@@ -106,7 +104,8 @@ describe('App settings persistence and effects', () => {
     localStorage.setItem('neogara.settings', JSON.stringify({ theme: 'light', searchEngine: 'google' }));
     localStorage.setItem('neogara.bookmarks', JSON.stringify([{ id: 'b1', title: 'Example', url: 'https://example.com/' }]));
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Меню' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Настройки/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Данные' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить настройки' }));
 
@@ -164,7 +163,8 @@ describe('App settings persistence and effects', () => {
     fireEvent.load(frame);
     await waitFor(() => expect(JSON.parse(localStorage.getItem('neogara.history') || '[]')).toHaveLength(1));
 
-    fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Меню' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Настройки/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Данные' }));
     fireEvent.click(screen.getByRole('button', { name: 'Очистить историю и закладки' }));
     await waitFor(() => {
@@ -187,7 +187,8 @@ describe('App settings persistence and effects', () => {
 
   it('opens settings as a full internal tab instead of a modal', async () => {
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Меню' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Настройки/ }));
     await waitFor(() => expect(document.querySelector('.settings-tab-page')).not.toBeNull());
     expect(document.querySelector('.modal-scrim')).toBeNull();
     expect((screen.getByRole('textbox', { name: 'Адресная строка' }) as HTMLInputElement).value).toBe('neogara:');
@@ -200,7 +201,8 @@ describe('App settings persistence and effects', () => {
   it('leaves the internal settings tab when Home is blank', async () => {
     localStorage.setItem('neogara.settings', JSON.stringify({ showHomeButton: true, homePageUrl: '' }));
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /Настройки/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Меню' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Настройки/ }));
     await waitFor(() => expect(document.querySelector('.settings-tab-page')).not.toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: 'Домашняя страница' }));
@@ -226,6 +228,16 @@ describe('App settings persistence and effects', () => {
       expect(restored.title).toBe('Настройки');
       expect(restored.loading).toBe(false);
     }
+  });
+
+  it('opens downloads from the overflow menu', async () => {
+    render(<App />);
+    const menuButton = screen.getByRole('button', { name: 'Меню' });
+    expect(menuButton.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(menuButton);
+    expect(screen.getByRole('menu')).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Загрузки/ }));
+    expect(await screen.findByRole('heading', { name: 'Загрузки' })).toBeTruthy();
   });
 
   it('supports F11 and Ctrl+wheel page zoom', async () => {

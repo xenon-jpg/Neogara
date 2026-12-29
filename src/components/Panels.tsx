@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Bookmark,
   Check,
@@ -6,6 +6,7 @@ import {
   Download,
   EllipsisVertical,
   ExternalLink,
+  Eye,
   EyeOff,
   Folder,
   FolderOpen,
@@ -32,6 +33,7 @@ import {
 import packageJson from '../../package.json';
 import { SEARCH_ENGINES, formatBytes, hostname } from '../lib/browser';
 import { siteHostname } from '../lib/permissions';
+import { MODE_ACCENT_DEFAULTS, MODE_SURFACE_DEFAULTS, THEME_PRESETS, matchingPreset, type ThemePreset } from '../lib/theme';
 import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_LABELS, findShortcutConflict, shortcutFromEvent, shortcutLabel } from '../lib/shortcuts';
 import type {
   Bookmark as BookmarkType,
@@ -530,6 +532,13 @@ function SettingsPanelInner({
     const next = exceptions.includes(currentSite) ? exceptions.filter((site) => site !== currentSite) : [...exceptions, currentSite];
     onChange({ ...settings, adBlockExceptions: next });
   };
+  const presetIcons: Record<ThemePreset['id'], ReactNode> = {
+    crimson: <Eye size={17} />,
+    graphite: <Moon size={17} />,
+    light: <Sun size={17} />,
+    system: <Monitor size={17} />,
+  };
+  const colorMode = settings.theme === 'light' ? 'light' : 'dark';
   return (
     <div className="settings-body settings-layout">
       <nav className="settings-nav" aria-label="Разделы настроек">
@@ -541,12 +550,41 @@ function SettingsPanelInner({
         <PanelHeader icon={active.icon} title={active.label} subtitle={active.subtitle} />
 
         {activeTab === 'general' && <>
-          <SettingsGroup title="Оформление" description="Выбери тему или используй системные настройки">
-            <div className="theme-options theme-options-three">
-              <button type="button" aria-pressed={settings.theme === 'dark'} className={settings.theme === 'dark' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'dark' })}><Moon size={17} /><span>Тёмная</span>{settings.theme === 'dark' && <Check size={14} />}</button>
-              <button type="button" aria-pressed={settings.theme === 'light'} className={settings.theme === 'light' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'light' })}><Sun size={17} /><span>Светлая</span>{settings.theme === 'light' && <Check size={14} />}</button>
-              <button type="button" aria-pressed={settings.theme === 'system'} className={settings.theme === 'system' ? 'selected' : ''} onClick={() => onChange({ ...settings, theme: 'system' })}><Monitor size={17} /><span>Системная</span>{settings.theme === 'system' && <Check size={14} />}</button>
+          <SettingsGroup title="Оформление" description="Пресеты темы и свои акцент с фоном; изменения применяются сразу">
+            <div className="theme-options">
+              {THEME_PRESETS.map((preset) => {
+                const selected = matchingPreset(settings)?.id === preset.id;
+                return (
+                  <button
+                    type="button"
+                    key={preset.id}
+                    aria-pressed={selected}
+                    className={selected ? 'selected' : ''}
+                    onClick={() => onChange({ ...settings, theme: preset.theme, accentColor: preset.accentColor, surfaceColor: preset.surfaceColor })}
+                  >
+                    {presetIcons[preset.id]}<span>{preset.label}</span>{selected && <Check size={14} />}
+                  </button>
+                );
+              })}
             </div>
+            <div className="theme-colors">
+              <label className="theme-color-field">
+                <span>Акцент</span>
+                <input type="color" aria-label="Акцентный цвет" value={settings.accentColor || MODE_ACCENT_DEFAULTS[colorMode]} onChange={(event) => onChange({ ...settings, accentColor: event.target.value })} />
+                <code>{settings.accentColor || MODE_ACCENT_DEFAULTS[colorMode]}</code>
+              </label>
+              <label className="theme-color-field">
+                <span>Поверхности</span>
+                <input type="color" aria-label="Цвет поверхностей" value={settings.surfaceColor || MODE_SURFACE_DEFAULTS[colorMode]} onChange={(event) => onChange({ ...settings, surfaceColor: event.target.value })} />
+                <code>{settings.surfaceColor || MODE_SURFACE_DEFAULTS[colorMode]}</code>
+              </label>
+              {(settings.accentColor || settings.surfaceColor) && (
+                <button type="button" className="secondary-button" onClick={() => onChange({ ...settings, accentColor: '', surfaceColor: '' })}>
+                  <RotateCcw size={14} /> Сбросить цвета
+                </button>
+              )}
+            </div>
+            <p className="settings-note">Акцент сам подстраивается под контраст не ниже 4.5:1, а слишком светлая поверхность в тёмной теме затемнится — текст не потеряется.</p>
           </SettingsGroup>
           <SettingsGroup title="Поисковая система" description="Используется при вводе запроса в адресной строке">
             <div className="select-wrap"><select id="search-engine" aria-label="Поисковая система" value={settings.searchEngine} onChange={(event) => onChange({ ...settings, searchEngine: event.target.value as Settings['searchEngine'] })}>{Object.entries(SEARCH_ENGINES).map(([value, engine]) => <option value={value} key={value}>{engine.label}</option>)}</select></div>
