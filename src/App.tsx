@@ -13,6 +13,7 @@ import {
   Home,
   Lock,
   Minus,
+  MoreHorizontal,
   Pin,
   PictureInPicture2,
   Plus,
@@ -62,6 +63,7 @@ import {
   permissionPromptLabel,
 } from './lib/permissions';
 import { createDefaultSettings, normalizeHomePageUrl, normalizeSettings } from './lib/settings';
+import { themeCssVariables } from './lib/theme';
 import { SHORTCUT_ACTIONS, matchesShortcut, shortcutLabel } from './lib/shortcuts';
 import { mergeTabPatch, normalizeTabGroups, orderTabs } from './lib/tabs';
 import { TauriWebviewHandle } from './lib/tauriWebview';
@@ -758,7 +760,31 @@ export default function App() {
   const [readerContent, setReaderContent] = useState<ReaderContent | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
-  const [extensionsPopupOpen, setExtensionsPopupOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuView, setMenuView] = useState<'main' | 'extensions'>('main');
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const closeBrowserMenu = useCallback(() => {
+    setMenuOpen(false);
+    setMenuView('main');
+  }, []);
+  const toggleBrowserMenu = useCallback(() => {
+    setMenuView('main');
+    setMenuOpen((open) => !open);
+  }, []);
+  const handleMenuKeyDown = (event: { key: string; preventDefault: () => void }) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    closeBrowserMenu();
+    menuButtonRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const first = menuButtonRef.current
+      ?.closest('.browser-menu-wrap')
+      ?.querySelector<HTMLElement>('.browser-menu-item:not(:disabled), .browser-menu-back');
+    first?.focus();
+  }, [menuOpen, menuView]);
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -799,7 +825,7 @@ export default function App() {
   // Native child webviews are separate OS widgets. Hide them whenever a React
   // overlay would otherwise be covered by the widget, not just by CSS z-index.
   const nativeOverlay = Boolean(
-    panel || tabSearchOpen || tabMenu || extensionsPopupOpen || isInternalTab(activeTab) || activeTab?.error || (activeTab?.readingMode && activeTab.url),
+    panel || tabSearchOpen || tabMenu || menuOpen || isInternalTab(activeTab) || activeTab?.error || (activeTab?.readingMode && activeTab.url),
   );
 
   const notify = useCallback((message: string) => {
@@ -1635,21 +1661,37 @@ export default function App() {
     const media = typeof window.matchMedia === 'function'
       ? window.matchMedia('(prefers-color-scheme: dark)')
       : null;
+    let appliedKeys: string[] = [];
+    const removeCustomVars = () => {
+      for (const key of appliedKeys) document.documentElement.style.removeProperty(key);
+      appliedKeys = [];
+    };
     const applyTheme = () => {
       const theme = settings.theme === 'system'
         ? (media?.matches ? 'dark' : 'light')
         : settings.theme;
-      document.documentElement.dataset.theme = theme;
+      const root = document.documentElement;
+      root.dataset.theme = theme;
+      removeCustomVars();
+      const vars = themeCssVariables(settings, theme);
+      appliedKeys = Object.keys(vars);
+      for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
     };
     applyTheme();
-    if (settings.theme !== 'system' || !media) return;
+    if (settings.theme !== 'system' || !media) return removeCustomVars;
     if (typeof media.addEventListener === 'function') {
       media.addEventListener('change', applyTheme);
-      return () => media.removeEventListener('change', applyTheme);
+      return () => {
+        media.removeEventListener('change', applyTheme);
+        removeCustomVars();
+      };
     }
     media.addListener(applyTheme);
-    return () => media.removeListener(applyTheme);
-  }, [settings.theme]);
+    return () => {
+      media.removeListener(applyTheme);
+      removeCustomVars();
+    };
+  }, [settings.accentColor, settings.surfaceColor, settings.theme]);
   useEffect(() => {
     if (!window.neogara?.setAdBlocker) return;
     void window.neogara.setAdBlocker(settings.adBlocker).catch(() => {
@@ -1680,8 +1722,8 @@ export default function App() {
     }
   }, [activeTabId, tabs.length]);
   useEffect(() => {
-    setExtensionsPopupOpen(false);
-  }, [activeTabId]);
+    closeBrowserMenu();
+  }, [activeTabId, closeBrowserMenu]);
 
   // Update banner: the desktop updater reports a found/downloaded update.
   // "Позже" only hides it for this launch — the check runs again next start.
@@ -1907,40 +1949,115 @@ export default function App() {
               disabled={activeTab?.incognito}
               className="bookmark-button"
             ><Star size={18} fill={isBookmarked ? 'currentColor' : 'none'} /></IconButton>
-            <IconButton label={activeTab?.readingMode ? 'Выйти из режима чтения' : 'Режим чтения'} onClick={toggleReader} active={activeTab?.readingMode} disabled={!activeTab?.url || !isWebUrl(activeTab.url)} className="reader-button"><BookOpen size={18} /></IconButton>
-            <IconButton
-              label={activeTab && pipTabIds.includes(activeTab.id)
-                ? 'Вернуть видео в вкладку'
-                : 'Открыть видео в picture-in-picture'}
-              onClick={() => void togglePictureInPicture()}
-              active={Boolean(activeTab && pipTabIds.includes(activeTab.id))}
-              disabled={!isDesktop() || !activeTab?.url || !isWebUrl(activeTab.url)}
-              className="pip-button"
-            ><PictureInPicture2 size={18} /></IconButton>
-            <IconButton label="Разрешения сайтов" onClick={openPermissions} active={panel === 'permissions'} className="permissions-button"><ShieldCheck size={18} /></IconButton>
-            <span className="toolbar-divider" />
-            <IconButton label={`История (${shortcutLabel(settings.shortcuts.history)})`} onClick={() => setPanel(panel === 'history' ? null : 'history')} active={panel === 'history'}><History size={18} /></IconButton>
-            <IconButton label="Закладки" onClick={() => setPanel(panel === 'bookmarks' ? null : 'bookmarks')} active={panel === 'bookmarks'}><BookmarkIcon size={18} /></IconButton>
-            <IconButton label="Загрузки" onClick={() => setPanel(panel === 'downloads' ? null : 'downloads')} active={panel === 'downloads'}><Download size={18} /></IconButton>
-            <span className="extensions-popup-wrap">
-              <IconButton label="Расширения" onClick={() => setExtensionsPopupOpen((open) => !open)} active={extensionsPopupOpen || isExtensionsTab(activeTab)}><Puzzle size={18} /></IconButton>
-              {extensionsPopupOpen && (
+            <span className="browser-menu-wrap">
+              <button
+                type="button"
+                ref={menuButtonRef}
+                className={`icon-button browser-menu-button${menuOpen ? ' active' : ''}`}
+                aria-label="Меню"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                title="Меню"
+                onClick={toggleBrowserMenu}
+              >
+                <MoreHorizontal size={18} />
+              </button>
+              {menuOpen && (
                 <>
-                  <div className="extensions-popup-scrim" onClick={() => setExtensionsPopupOpen(false)} />
-                  <ExtensionsPopup
-                    onManage={() => {
-                      setExtensionsPopupOpen(false);
-                      openExtensions();
-                    }}
-                    onOpenOptions={(id) => {
-                      setExtensionsPopupOpen(false);
-                      void window.neogara?.openExtensionOptions?.(id);
-                    }}
-                  />
+                  <div className="menu-scrim" onClick={closeBrowserMenu} />
+                  <div className="browser-menu" role="menu" aria-label="Меню браузера" onKeyDown={handleMenuKeyDown}>
+                    {menuView === 'extensions' ? (
+                      <>
+                        <button type="button" className="browser-menu-back" onClick={() => setMenuView('main')}>
+                          <ArrowLeft size={14} /> Назад
+                        </button>
+                        <ExtensionsPopup
+                          onManage={() => {
+                            closeBrowserMenu();
+                            openExtensions();
+                          }}
+                          onOpenOptions={(id) => {
+                            closeBrowserMenu();
+                            void window.neogara?.openExtensionOptions?.(id);
+                          }}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`browser-menu-item${activeTab?.readingMode ? ' active' : ''}`}
+                          disabled={!activeTab?.url || !isWebUrl(activeTab.url)}
+                          onClick={() => { toggleReader(); closeBrowserMenu(); }}
+                        >
+                          <BookOpen size={16} />{activeTab?.readingMode ? 'Выйти из режима чтения' : 'Режим чтения'}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`browser-menu-item${activeTab && pipTabIds.includes(activeTab.id) ? ' active' : ''}`}
+                          disabled={!isDesktop() || !activeTab?.url || !isWebUrl(activeTab.url)}
+                          onClick={() => { void togglePictureInPicture(); closeBrowserMenu(); }}
+                        >
+                          <PictureInPicture2 size={16} />{activeTab && pipTabIds.includes(activeTab.id) ? 'Вернуть видео в вкладку' : 'Открыть видео в picture-in-picture'}
+                        </button>
+                        <div className="browser-menu-divider" role="separator" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`browser-menu-item${panel === 'permissions' ? ' active' : ''}`}
+                          onClick={() => { openPermissions(); closeBrowserMenu(); }}
+                        >
+                          <ShieldCheck size={16} />Разрешения сайтов
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`browser-menu-item${panel === 'history' ? ' active' : ''}`}
+                          onClick={() => { setPanel(panel === 'history' ? null : 'history'); closeBrowserMenu(); }}
+                        >
+                          <History size={16} />История<span className="menu-item-hint">{shortcutLabel(settings.shortcuts.history)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`browser-menu-item${panel === 'bookmarks' ? ' active' : ''}`}
+                          onClick={() => { setPanel(panel === 'bookmarks' ? null : 'bookmarks'); closeBrowserMenu(); }}
+                        >
+                          <BookmarkIcon size={16} />Закладки
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`browser-menu-item${panel === 'downloads' ? ' active' : ''}`}
+                          onClick={() => { setPanel(panel === 'downloads' ? null : 'downloads'); closeBrowserMenu(); }}
+                        >
+                          <Download size={16} />Загрузки
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="browser-menu-item"
+                          onClick={() => setMenuView('extensions')}
+                        >
+                          <Puzzle size={16} />Расширения
+                        </button>
+                        <div className="browser-menu-divider" role="separator" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`browser-menu-item${activeTab && isSettingsTab(activeTab) ? ' active' : ''}`}
+                          onClick={() => { openSettings(); closeBrowserMenu(); }}
+                        >
+                          <SettingsIcon size={16} />Настройки<span className="menu-item-hint">{shortcutLabel(settings.shortcuts.settings)}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </>
               )}
             </span>
-            <IconButton label={`Настройки (${shortcutLabel(settings.shortcuts.settings)})`} onClick={openSettings} active={isSettingsTab(activeTab)}><SettingsIcon size={18} /></IconButton>
           </div>
         </div>
         <div className={`loading-line ${activeTab?.loading ? 'visible' : ''}`}><span /></div>

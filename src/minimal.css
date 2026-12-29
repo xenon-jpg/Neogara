@@ -1,46 +1,47 @@
-/* Neutral browser chrome with a single red accent. */
+/* Black & blood-red chrome. Kept in sync with styles.css tokens;
+   this file loads last and wins on equal specificity. */
 :root {
-  --bg: #0b0b0d;
-  --chrome: #111113;
-  --chrome-deep: #0e0e10;
-  --content: #0b0b0d;
-  --panel: #141416;
-  --panel-raised: #1a1a1d;
-  --field: #171719;
-  --field-hover: #222225;
-  --border: #2b2b30;
+  --bg: #0a0a0d;
+  --chrome: #101014;
+  --chrome-deep: #070709;
+  --content: #0b0b0e;
+  --panel: #121218;
+  --panel-raised: #17171f;
+  --field: #15151a;
+  --field-hover: #1c1c24;
+  --border: #272730;
   --border-soft: rgba(255, 255, 255, .08);
-  --text: #f2f2f3;
-  --text-soft: #c7c7cc;
-  --muted: #858589;
-  --muted-dark: #5f5f66;
-  --accent: #ff4d4d;
-  --accent-strong: #e53935;
-  --accent-soft: rgba(255, 77, 77, .12);
-  --mint: #ff6b6b;
-  --shadow: 0 18px 60px rgba(0, 0, 0, .28);
+  --text: #f6f1f1;
+  --text-soft: #cfc8c8;
+  --muted: #9a9294;
+  --muted-dark: #6f686a;
+  --accent: #ff3b47;
+  --accent-strong: #d90429;
+  --accent-soft: rgba(255, 59, 71, .14);
+  --mint: #67d7c1;
+  --shadow: 0 18px 60px rgba(0, 0, 0, .55);
 }
 
 :root[data-theme='light'] {
-  --bg: #f5f5f6;
-  --chrome: #fafafa;
-  --chrome-deep: #efeff1;
-  --content: #f5f5f6;
+  --bg: #f6f4f5;
+  --chrome: #faf8f9;
+  --chrome-deep: #efecee;
+  --content: #f6f4f5;
   --panel: #ffffff;
-  --panel-raised: #f0f0f2;
+  --panel-raised: #f3f0f1;
   --field: #ffffff;
-  --field-hover: #e9e9ec;
-  --border: #dcdce1;
-  --border-soft: rgba(20, 20, 25, .09);
-  --text: #202024;
-  --text-soft: #48484f;
-  --muted: #77777f;
-  --muted-dark: #a0a0a8;
-  --accent: #d92d20;
-  --accent-strong: #b42318;
-  --accent-soft: rgba(217, 45, 32, .1);
-  --mint: #d92d20;
-  --shadow: 0 18px 60px rgba(35, 35, 45, .12);
+  --field-hover: #efecee;
+  --border: #e3dddf;
+  --border-soft: rgba(24, 18, 20, .08);
+  --text: #211a1c;
+  --text-soft: #554c4e;
+  --muted: #6f6669;
+  --muted-dark: #9a9296;
+  --accent: #c1121f;
+  --accent-strong: #9d0d1a;
+  --accent-soft: rgba(193, 18, 31, .1);
+  --mint: #249e87;
+  --shadow: 0 18px 60px rgba(45, 30, 32, .14);
 }
 
 .bookmark-button.active { color: var(--accent); background: var(--accent-soft); }
@@ -67,9 +68,9 @@
   align-items: center;
   gap: 12px;
   padding: 0 16px;
-  border: 1px solid rgba(255, 107, 107, .32);
+  border: 1px solid rgba(255, 59, 71, .32);
   border-radius: 14px;
-  background: rgba(20, 18, 24, .92);
+  background: rgba(18, 16, 20, .92);
   box-shadow: 0 12px 40px rgba(0, 0, 0, .28);
   backdrop-filter: blur(18px);
   transform: translate(-50%, -50%);
@@ -77,10 +78,10 @@
   transition: border-color .18s, box-shadow .18s;
 }
 .start-input:focus-within {
-  border-color: rgba(255, 107, 107, .85);
-  box-shadow: 0 0 0 3px rgba(255, 107, 107, .12), 0 12px 40px rgba(0, 0, 0, .28);
+  border-color: rgba(255, 59, 71, .85);
+  box-shadow: 0 0 0 3px rgba(255, 59, 71, .14), 0 12px 40px rgba(0, 0, 0, .28);
 }
-.start-input-icon { flex: none; color: #ff6b6b; }
+.start-input-icon { flex: none; color: var(--accent); }
 .start-input-field {
   min-width: 0;
   flex: 1;
@@ -91,35 +92,23 @@
   border-radius: 0;
   outline: none;
   background: transparent;
-  color: #f2f2f3;
-  caret-color: #ff6b6b;
+  color: #f6f1f1;
+  caret-color: var(--accent);
   font-size: 14px;
 }
-.start-input-field::placeholder { color: #9a929f; opacity: 1; }
+.start-input-field::placeholder { color: #a89fa4; opacity: 1; }
 .start-input-field:focus-visible { outline: none; }
-.crimson-eye {
+.start-page-eye {
   position: absolute;
-  inset: 0;
   z-index: 1;
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  padding: 0;
+  top: calc(50% - 168px);
+  left: 50%;
+  width: 168px;
+  height: auto;
+  transform: translateX(-50%);
+  color: #f6f1f1;
   pointer-events: none;
   user-select: none;
-  background: transparent;
-}
-.crimson-eye-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  image-rendering: auto;
 }
 @media (max-width: 700px) {
   .start-input {
@@ -127,17 +116,8 @@
     padding: 0 14px;
   }
   .start-input-field { font-size: 16px; }
-  .crimson-eye {
-    width: 100%;
-    height: 100%;
-    padding: 0;
+  .start-page-eye {
+    width: 120px;
+    top: calc(50% - 132px);
   }
 }
-.toolbar .icon-button,
-.new-tab-button,
-.window-controls button,
-.address-security,
-.address-go { color: #ff6b6b; }
-.toolbar .icon-button:hover:not(:disabled),
-.new-tab-button:hover,
-.window-controls button:hover { color: #ff9a9a; }

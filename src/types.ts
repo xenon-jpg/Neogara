@@ -127,6 +127,10 @@ export interface DownloadEntry {
 
 export interface Settings {
   theme: Theme;
+  /** Custom accent hex ('#rrggbb'); empty uses the built-in mode palette. */
+  accentColor: string;
+  /** Custom surface hex ('#rrggbb'); empty uses the built-in mode palette. */
+  surfaceColor: string;
   searchEngine: SearchEngine;
   adBlocker: boolean;
   adBlockExceptions: string[];

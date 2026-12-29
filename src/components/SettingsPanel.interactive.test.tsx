@@ -8,6 +8,8 @@ import type { Settings } from '../types';
 
 const settings: Settings = {
   theme: 'dark',
+  accentColor: '',
+  surfaceColor: '',
   searchEngine: 'brave',
   adBlocker: true,
   adBlockExceptions: [],

@@ -42,6 +42,18 @@ describe('settings normalization', () => {
     expect(invalid).toEqual(createDefaultSettings());
   });
 
+  it('keeps valid custom theme colors and discards malformed ones', () => {
+    const settings = normalizeSettings({ accentColor: '#FF3B47', surfaceColor: '#abc' });
+    expect(settings.accentColor).toBe('#ff3b47');
+    expect(settings.surfaceColor).toBe('#aabbcc');
+
+    const invalid = normalizeSettings({ accentColor: 'red', surfaceColor: 42 });
+    expect(invalid.accentColor).toBe('');
+    expect(invalid.surfaceColor).toBe('');
+    expect(createDefaultSettings().accentColor).toBe('');
+    expect(createDefaultSettings().surfaceColor).toBe('');
+  });
+
   it('normalizes homepage, zoom, download folder and permission defaults', () => {
     const settings = normalizeSettings({
       showHomeButton: true,

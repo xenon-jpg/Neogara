@@ -7,7 +7,7 @@ describe('Neogara renderer', () => {
 
   it('renders the start page and browser chrome', () => {
     const html = renderToString(<App />);
-    expect(html).toContain('crimson-eye');
+    expect(html).toContain('start-page-eye');
     expect(html).toContain('start-input-field');
     expect(html).toContain('start-input-icon');
     expect(html).toContain('role="search"');

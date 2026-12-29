@@ -181,11 +181,18 @@ async function runScenario(name, scenario) {
   }
 }
 
+async function openMenuItem(page, options) {
+  await page.getByRole('button', { name: 'Меню', exact: true }).click();
+  const item = page.getByRole('menuitem', options);
+  await item.click();
+  return item;
+}
+
 async function browserScenario({ app, page, fixture }) {
   await page.locator('.start-input-field').waitFor();
   assert.equal(await page.locator('.browser-tab').count(), 1, 'starts with one tab');
 
-  await page.getByRole('button', { name: /Настройки/ }).click();
+  await openMenuItem(page, { name: /Настройки/ });
   await page.getByRole('button', { name: 'Светлая', exact: true }).click();
   await page.getByLabel('Поисковая система', { exact: true }).selectOption('google');
   await page.waitForFunction(() => {
@@ -209,7 +216,7 @@ async function browserScenario({ app, page, fixture }) {
 
   // Verify that the real preload IPC persists a site rule, without claiming
   // that Tauri has Electron's asynchronous permission prompt.
-  await page.getByRole('button', { name: 'Разрешения сайтов', exact: true }).click();
+  await openMenuItem(page, { name: 'Разрешения сайтов', exact: true });
   await page.getByLabel('Геолокация — 127.0.0.1', { exact: true }).selectOption('deny');
   await page.waitForFunction(() => {
     const rules = JSON.parse(localStorage.getItem('neogara.permissions') || '{}');
@@ -217,7 +224,7 @@ async function browserScenario({ app, page, fixture }) {
   });
   await page.getByRole('button', { name: 'Закрыть панель', exact: true }).click();
 
-  await page.getByRole('button', { name: 'Режим чтения', exact: true }).click();
+  await openMenuItem(page, { name: 'Режим чтения', exact: true });
   await page.locator('.reader-article').waitFor();
   assert.match(await page.locator('.reader-article').innerText(), /Native navigation works/);
   await page.getByRole('button', { name: 'Вернуться к странице', exact: true }).click();
@@ -256,21 +263,17 @@ async function pipScenario({ app, page, fixture }) {
   await waitForGuest(app, url, 'Neogara PiP E2E');
   await waitForPiPReady(app, url);
 
-  const openButton = page.getByRole('button', { name: 'Открыть видео в picture-in-picture', exact: true });
-  await openButton.click();
-  const returnButton = page.getByRole('button', { name: 'Вернуть видео в вкладку', exact: true });
-  await returnButton.waitFor();
+  await openMenuItem(page, { name: 'Открыть видео в picture-in-picture', exact: true });
   await waitForPiPState(app, url, true);
 
-  await returnButton.click();
-  await openButton.waitFor();
+  await openMenuItem(page, { name: 'Вернуть видео в вкладку', exact: true });
   await waitForPiPState(app, url, false);
 }
 
 async function downloadScenario({ app, page, fixture }) {
   await page.locator('.start-input-field').waitFor();
   await navigate(page, `${fixture.baseUrl}/download.txt`);
-  await page.getByRole('button', { name: 'Загрузки', exact: true }).click();
+  await openMenuItem(page, { name: 'Загрузки', exact: true });
   try {
     await page.waitForFunction(() => [...document.querySelectorAll('.download-row')].some((row) => (
       row.textContent.includes('e2e-download.txt') && row.textContent.includes('Готово')
