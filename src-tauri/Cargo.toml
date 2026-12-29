@@ -1,6 +1,6 @@
 [package]
 name = "neogara-desktop"
-version = "0.9.9"
+version = "0.9.10"
 description = "Neogara native Tauri shell"
 edition = "2021"
 rust-version = "1.94"

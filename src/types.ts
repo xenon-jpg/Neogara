@@ -65,15 +65,6 @@ export interface ExtensionActionResult {
   needsConfirmation?: boolean;
 }
 
-/** An app update found by the desktop updater (Electron or Tauri). */
-export interface UpdateInfo {
-  version: string;
-  /** True once the Electron build finished downloading in the background. */
-  downloaded: boolean;
-  /** False while an Electron download is still running. */
-  canApplyNow: boolean;
-}
-
 export interface HistoryEntry {
   id: string;
   title: string;

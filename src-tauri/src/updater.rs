@@ -1,26 +1,10 @@
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
-
-/// Renderer decision after the update banner is shown: 0 = pending,
-/// 1 = accept (download and install now), 2 = defer until the next launch.
-static UPDATE_DECISION: AtomicU8 = AtomicU8::new(0);
-/// How long the updater waits for the banner decision before proceeding
-/// with the install anyway (previous silent behaviour).
-const DECISION_WAIT: Duration = Duration::from_secs(120);
-const DECISION_POLL: Duration = Duration::from_millis(500);
-
-/// Called from the renderer banner ("Обновить" / "Позже").
-#[tauri::command]
-pub fn update_decision(accept: bool) -> bool {
-    UPDATE_DECISION.store(if accept { 1 } else { 2 }, Ordering::SeqCst);
-    true
-}
 
 const TOKEN_VARIABLES: [&str; 3] = ["NEOGARA_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/xenon-jpg/Neogara/releases/latest";
@@ -246,29 +230,9 @@ pub(crate) fn spawn_auto_update(app: &AppHandle) {
             match update_result {
                 Ok(Some(update)) => {
                     eprintln!("Neogara update {} found; downloading and verifying it", update.version);
-                    // Show the in-app banner and wait briefly for the user's
-                    // choice. "Позже" stops checking until the next launch;
-                    // no answer within DECISION_WAIT keeps the old behaviour
-                    // of installing right away.
-                    let _ = app.emit(
-                        "neogara:update-available",
-                        serde_json::json!({
-                            "version": update.version,
-                            "downloaded": false,
-                            "canApplyNow": true,
-                        }),
-                    );
-                    let mut waited = Duration::ZERO;
-                    while waited < DECISION_WAIT
-                        && UPDATE_DECISION.load(Ordering::SeqCst) == 0
-                    {
-                        tokio::time::sleep(DECISION_POLL).await;
-                        waited += DECISION_POLL;
-                    }
-                    if UPDATE_DECISION.load(Ordering::SeqCst) == 2 {
-                        eprintln!("Neogara update deferred until the next launch");
-                        return;
-                    }
+                    // Silent by design: no banner and no waiting for a
+                    // decision. The installer replaces the app and (on
+                    // Windows) exits now; the next launch is the new version.
                     match update.download_and_install(|_, _| {}, || {}).await {
                         Ok(()) => {
                             // Windows exits after launching the NSIS installer.

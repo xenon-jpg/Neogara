@@ -110,7 +110,7 @@ describe('Electron automatic updates', () => {
     const updater = {
       on: vi.fn(),
       setFeedURL: vi.fn(),
-      checkForUpdatesAndNotify: vi.fn().mockResolvedValue(null),
+      checkForUpdates: vi.fn().mockResolvedValue(null),
     };
     const controller = await startElectronAutoUpdate({
       app: { isPackaged: true },
@@ -139,7 +139,7 @@ describe('Electron automatic updates', () => {
     const updater = {
       on: vi.fn((event: string, callback: (payload?: unknown) => void) => listeners.set(event, callback)),
       setFeedURL: vi.fn(),
-      checkForUpdatesAndNotify: vi.fn().mockResolvedValue(null),
+      checkForUpdates: vi.fn().mockResolvedValue(null),
     };
     let scheduled: (() => void) | undefined;
     const logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
@@ -171,7 +171,7 @@ describe('Electron automatic updates', () => {
     await controller.check();
     scheduled?.();
     await Promise.resolve();
-    expect(updater.checkForUpdatesAndNotify).toHaveBeenCalledTimes(2);
+    expect(updater.checkForUpdates).toHaveBeenCalledTimes(2);
     controller.stop();
   });
 });
