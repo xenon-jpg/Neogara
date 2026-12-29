@@ -1932,9 +1932,9 @@ export default function App() {
                       setExtensionsPopupOpen(false);
                       openExtensions();
                     }}
-                    onOpenOptions={(url) => {
+                    onOpenOptions={(id) => {
                       setExtensionsPopupOpen(false);
-                      stableOpenNewTab(url);
+                      void window.neogara?.openExtensionOptions?.(id);
                     }}
                   />
                 </>
