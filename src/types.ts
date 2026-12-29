@@ -65,6 +65,12 @@ export interface ExtensionActionResult {
   needsConfirmation?: boolean;
 }
 
+/** A downloaded app update ready to install (shown only as a menu indicator). */
+export interface UpdateInfo {
+  version: string;
+  downloaded: boolean;
+}
+
 export interface HistoryEntry {
   id: string;
   title: string;

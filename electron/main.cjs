@@ -659,7 +659,14 @@ app.whenReady().then(() => {
 
   void initializeAdBlocker();
   createWindow();
-  startElectronAutoUpdate({ app }).then((controller) => {
+  startElectronAutoUpdate({
+    app,
+    onState: (info) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send('update:state', info);
+      }
+    },
+  }).then((controller) => {
     autoUpdateController = controller;
   }).catch(() => {
     console.warn('Neogara updater could not start');
@@ -750,6 +757,8 @@ ipcMain.handle('permissions:respond', (event, id, allowed) => {
 });
 
 ipcMain.handle('incognito:clear', () => clearIncognitoData());
+
+ipcMain.handle('update:apply', () => Boolean(autoUpdateController?.applyUpdate?.()));
 
 ipcMain.handle('extensions:open-options', async (event, id) => {
   if (!extensionManager || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
