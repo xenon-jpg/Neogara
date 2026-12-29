@@ -659,14 +659,7 @@ app.whenReady().then(() => {
 
   void initializeAdBlocker();
   createWindow();
-  startElectronAutoUpdate({
-    app,
-    onState: (info) => {
-      for (const window of BrowserWindow.getAllWindows()) {
-        if (!window.isDestroyed()) window.webContents.send('update:state', info);
-      }
-    },
-  }).then((controller) => {
+  startElectronAutoUpdate({ app }).then((controller) => {
     autoUpdateController = controller;
   }).catch(() => {
     console.warn('Neogara updater could not start');
@@ -757,11 +750,6 @@ ipcMain.handle('permissions:respond', (event, id, allowed) => {
 });
 
 ipcMain.handle('incognito:clear', () => clearIncognitoData());
-
-// The renderer banner calls these: restart into the downloaded update now, or
-// snooze the banner until the next launch (the update still applies on quit).
-ipcMain.handle('update:apply', () => Boolean(autoUpdateController?.applyUpdate?.()));
-ipcMain.handle('update:defer', () => true);
 
 ipcMain.handle('extensions:open-options', async (event, id) => {
   if (!extensionManager || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {

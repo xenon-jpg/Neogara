@@ -86,7 +86,6 @@ import type {
   SitePermissionMap,
   Tab,
   TabGroup,
-  UpdateInfo,
 } from './types';
 
 const WebViewTag = 'webview' as unknown as React.ElementType;
@@ -758,8 +757,6 @@ export default function App() {
   const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [readerContent, setReaderContent] = useState<ReaderContent | null>(null);
-  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
-  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuView, setMenuView] = useState<'main' | 'extensions'>('main');
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -1725,25 +1722,8 @@ export default function App() {
     closeBrowserMenu();
   }, [activeTabId, closeBrowserMenu]);
 
-  // Update banner: the desktop updater reports a found/downloaded update.
-  // "Позже" only hides it for this launch — the check runs again next start.
-  useEffect(() => {
-    const bridge = window.neogara;
-    if (!bridge?.onUpdateAvailable) return;
-    return bridge.onUpdateAvailable((info) => {
-      setUpdateInfo(info);
-      setUpdateDismissed(false);
-    });
-  }, []);
-
-  const applyUpdate = useCallback(() => {
-    void window.neogara?.applyUpdate?.().catch(() => undefined);
-  }, []);
-
-  const deferUpdate = useCallback(() => {
-    setUpdateDismissed(true);
-    void window.neogara?.deferUpdate?.().catch(() => undefined);
-  }, []);
+  // Updates are silent: the desktop updater downloads in the background
+  // and installs on quit; there is no banner to dismiss or confirm.
 
   useEffect(() => {
     if (!window.neogara?.onDownload) return;
@@ -2067,34 +2047,6 @@ export default function App() {
           </div>
         )}
       </header>
-
-      {updateInfo && !updateDismissed && (
-        <div className="update-banner" role="status">
-          <Download size={16} />
-          <span className="update-banner-text">
-            Доступно обновление Neogara{updateInfo.version ? ` ${updateInfo.version}` : ''}
-            {updateInfo.downloaded
-              ? ' — оно уже скачано и применится при перезапуске'
-              : updateInfo.canApplyNow
-                ? ''
-                : ' — сейчас скачивается в фоне'}
-          </span>
-          <button
-            type="button"
-            className="primary-button"
-            disabled={!updateInfo.canApplyNow}
-            onClick={applyUpdate}
-          >
-            {updateInfo.downloaded ? 'Перезапустить и обновить' : 'Обновить'}
-          </button>
-          <button type="button" className="secondary-button" onClick={deferUpdate}>
-            Позже
-          </button>
-          <button type="button" className="icon-button subtle" onClick={deferUpdate} aria-label="Отложить обновление до следующего запуска">
-            <X size={14} />
-          </button>
-        </div>
-      )}
 
       <div className="browser-content">
         {tabs.map((tab) => {
