@@ -31,7 +31,7 @@ export default function StartPage({ onNavigate }: StartPageProps) {
           spellCheck={false}
         />
       </form>
-      <img className="start-page-eye" src="/eye.png" alt="" aria-hidden="true" draggable={false} />
+      <img className="start-page-eye" src="eye.png" alt="" aria-hidden="true" draggable={false} />
     </main>
   );
 }
