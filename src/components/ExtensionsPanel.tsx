@@ -147,7 +147,7 @@ export function ExtensionsPopup({
   onOpenOptions,
 }: {
   onManage: () => void;
-  onOpenOptions?: (url: string) => void;
+  onOpenOptions?: (id: string) => void;
 }) {
   const { supported, items, error, busy, toggle, remove } = useExtensionsBridge();
 
@@ -179,7 +179,7 @@ export function ExtensionsPopup({
                 <button
                   type="button"
                   className="icon-button subtle"
-                  onClick={() => onOpenOptions(item.optionsUrl as string)}
+                  onClick={() => onOpenOptions(item.id)}
                   aria-label={`Настройки: ${item.name}`}
                   title="Настройки расширения"
                 >
@@ -291,7 +291,7 @@ function ExtensionsPanelInner({ onOpenExternal }: ExtensionsPanelProps) {
                       <button
                         type="button"
                         className="icon-button subtle"
-                        onClick={() => onOpenExternal(item.optionsUrl as string)}
+                        onClick={() => void window.neogara?.openExtensionOptions?.(item.id)}
                         aria-label={`Настройки: ${item.name}`}
                         title="Настройки расширения"
                       >

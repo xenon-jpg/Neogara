@@ -648,7 +648,17 @@ function createExtensionManager({ extensionsDir, sessions = [], fetchImpl, logge
     return { ok: true };
   }
 
-  return { list, install, setEnabled, remove, loadEnabledOnStartup };
+  function getOptionsUrl(id) {
+    if (typeof id !== 'string' || !EXTENSION_ID_PATTERN.test(id)) return null;
+    const dir = extensionDir(id);
+    if (!fs.existsSync(path.join(dir, 'manifest.json'))) return null;
+    const state = readState();
+    if (state[id]?.enabled === false) return null;
+    const manifest = readManifest(dir);
+    return extensionOptionsUrl(id, manifest) || null;
+  }
+
+  return { list, install, setEnabled, remove, loadEnabledOnStartup, getOptionsUrl };
 }
 
 module.exports = {

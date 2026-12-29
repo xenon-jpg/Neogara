@@ -58,6 +58,7 @@ export interface NeogaraBridge {
   saveTextFile: (filename: string, content: string) => Promise<boolean>;
   clearIncognito?: () => Promise<void>;
   listExtensions?: () => Promise<InstalledExtension[]>;
+  openExtensionOptions?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   installExtension?: (input: string, enableAfterInstall?: boolean) => Promise<ExtensionActionResult>;
   setExtensionEnabled?: (id: string, enabled: boolean) => Promise<ExtensionActionResult>;
   removeExtension?: (id: string) => Promise<ExtensionActionResult>;
