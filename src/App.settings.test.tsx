@@ -5,6 +5,10 @@ import App, { loadTabs } from './App';
 import { createDefaultSettings } from './lib/settings';
 import type { Tab } from './types';
 
+vi.mock('./components/CrimsonEye', () => ({
+  default: () => <div data-testid="crimson-eye" />,
+}));
+
 beforeEach(() => {
   localStorage.clear();
   document.documentElement.removeAttribute('data-theme');
