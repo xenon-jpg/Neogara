@@ -36,6 +36,11 @@ const callbacks = {
   onOpenDownloadsFolder: () => {},
   onOpenIncognito: () => {},
   onOpenPermissions: () => {},
+  passwords: [],
+  onImportPasswords: () => {},
+  onExportPasswords: () => {},
+  onAddPassword: () => {},
+  onRemovePassword: () => {},
 };
 
 afterEach(() => cleanup());

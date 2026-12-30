@@ -44,6 +44,7 @@ import {
   serializeBookmarks,
   serializeBookmarksHtml,
 } from './lib/bookmarks';
+import { mergePasswordImport, normalizePasswords, parsePasswordCsv, serializePasswordsCsv, type PasswordDraft } from './lib/passwords';
 import {
   displayAddress,
   hostname,
@@ -91,6 +92,7 @@ import type {
   UpdateState,
   TabGroup,
 } from './types';
+import type { PasswordEntry } from './types';
 
 const WebViewTag = 'webview' as unknown as React.ElementType;
 
@@ -852,6 +854,7 @@ export default function App() {
   const [addressFocused, setAddressFocused] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>(() => normalizeHistory(readStorage('neogara.history', [])));
   const [bookmarks, setBookmarks] = useState<Bookmark[]>(() => normalizeBookmarks(readStorage('neogara.bookmarks', [])));
+  const [passwords, setPasswords] = useState<PasswordEntry[]>(() => normalizePasswords(readStorage('neogara.passwords', [])));
   const [bookmarkFolders, setBookmarkFolders] = useState<BookmarkFolder[]>(() => normalizeBookmarkFolders(readStorage('neogara.bookmarkFolders', [])));
   const [tabGroups, setTabGroups] = useState<TabGroup[]>(() => normalizeTabGroups(readStorage('neogara.tabGroups', [])));
   const [sitePermissions, setSitePermissions] = useState<SitePermissionMap>(() => normalizeSitePermissions(readStorage('neogara.permissions', {})));
@@ -1578,6 +1581,59 @@ export default function App() {
     }
   }, [bookmarkFolders, bookmarks, notify]);
 
+  const importPasswords = useCallback(async (file: File) => {
+    try {
+      const imported = parsePasswordCsv(await file.text());
+      const result = mergePasswordImport(passwords, imported);
+      setPasswords(result.passwords);
+      if (result.added || result.updated) {
+        notify(`Импортировано паролей: ${result.added}, обновлено: ${result.updated}${result.skipped ? `, пропущено: ${result.skipped}` : ''}`);
+      } else {
+        notify('Новых паролей не найдено');
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Не удалось импортировать пароли');
+    }
+  }, [passwords, notify]);
+
+  const exportPasswords = useCallback(async () => {
+    if (!passwords.length) {
+      notify('Нет сохранённых паролей для экспорта');
+      return;
+    }
+    const content = serializePasswordsCsv(passwords);
+    const filename = `neogara-passwords-${new Date().toISOString().slice(0, 10)}.csv`;
+    try {
+      if (window.neogara?.saveTextFile) {
+        const saved = await window.neogara.saveTextFile(filename, content);
+        if (!saved) return;
+      } else {
+        const blob = new Blob([content], { type: 'text/csv' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      notify('Пароли экспортированы в CSV (без шифрования)');
+    } catch {
+      notify('Не удалось экспортировать пароли');
+    }
+  }, [passwords, notify]);
+
+  const addPassword = useCallback((draft: PasswordDraft) => {
+    const url = draft.url.trim();
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`;
+    setPasswords((current) => mergePasswordImport(current, [{ ...draft, url: withScheme }]).passwords);
+  }, []);
+
+  const removePassword = useCallback((id: string) => {
+    setPasswords((current) => current.filter((entry) => entry.id !== id));
+  }, []);
+
   const createBookmarkFolder = useCallback((name: string) => {
     const cleanName = name.trim();
     if (!cleanName) return;
@@ -1824,6 +1880,7 @@ export default function App() {
   }, [tabs, settings.restoreTabs]);
   useEffect(() => writeStorage('neogara.history', history), [history]);
   useEffect(() => writeStorage('neogara.bookmarks', bookmarks), [bookmarks]);
+  useEffect(() => writeStorage('neogara.passwords', passwords), [passwords]);
   useEffect(() => writeStorage('neogara.bookmarkFolders', bookmarkFolders), [bookmarkFolders]);
   useEffect(() => writeStorage('neogara.tabGroups', tabGroups), [tabGroups]);
   useEffect(() => {
@@ -2407,6 +2464,11 @@ export default function App() {
               onCheckForUpdates={checkForUpdatesNow}
               onDownloadUpdate={downloadReadyUpdate}
               onApplyUpdate={applyReadyUpdate}
+              passwords={passwords}
+              onImportPasswords={importPasswords}
+              onExportPasswords={exportPasswords}
+              onAddPassword={addPassword}
+              onRemovePassword={removePassword}
             />
           </section>
         )}
