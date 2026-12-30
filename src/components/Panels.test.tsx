@@ -36,6 +36,11 @@ const callbacks = {
   onOpenDownloadsFolder: () => {},
   onOpenIncognito: () => {},
   onOpenPermissions: () => {},
+  passwords: [],
+  onImportPasswords: () => {},
+  onExportPasswords: () => {},
+  onAddPassword: () => {},
+  onRemovePassword: () => {},
 };
 
 describe('SettingsPanel', () => {
@@ -59,6 +64,7 @@ describe('SettingsPanel', () => {
 
   it('provides downloads, reset and data-management actions', () => {
     const html = renderToString(<SettingsPanel {...callbacks} settings={settings} desktop defaultTab="data" />);
+    expect(html).toContain('Импортировать из CSV');
     expect(html).toContain('Открыть папку загрузок');
     expect(html).toContain('Сбросить настройки');
     expect(html).toContain('Очистить историю и закладки');

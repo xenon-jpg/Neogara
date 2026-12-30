@@ -34,6 +34,8 @@ import {
 } from 'lucide-react';
 import packageJson from '../../package.json';
 import { SEARCH_ENGINES, formatBytes, hostname } from '../lib/browser';
+import type { PasswordEntry } from '../types';
+import type { PasswordDraft } from '../lib/passwords';
 import { siteHostname } from '../lib/permissions';
 import { MODE_ACCENT_DEFAULTS, MODE_SURFACE_DEFAULTS, THEME_PRESETS, matchingPreset, type ThemePreset } from '../lib/theme';
 import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_LABELS, findShortcutConflict, shortcutFromEvent, shortcutLabel } from '../lib/shortcuts';
@@ -483,6 +485,102 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; subtitle: string; i
   { id: 'about', label: 'О браузере', subtitle: 'Возможности и горячие клавиши', icon: <Info size={17} /> },
 ];
 
+interface PasswordsGroupProps {
+  passwords: PasswordEntry[];
+  onImportPasswords: (file: File) => void;
+  onExportPasswords: () => void;
+  onAddPassword: (draft: PasswordDraft) => void;
+  onRemovePassword: (id: string) => void;
+}
+
+function PasswordsGroup({ passwords, onImportPasswords, onExportPasswords, onAddPassword, onRemovePassword }: PasswordsGroupProps) {
+  const [visibleIds, setVisibleIds] = useState<ReadonlySet<string>>(new Set());
+  const [showForm, setShowForm] = useState(false);
+  const [status, setStatus] = useState('');
+  const [draft, setDraft] = useState({ url: '', username: '', password: '', note: '' });
+
+  const toggleVisible = (id: string) => {
+    setVisibleIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const copyPassword = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setStatus('Пароль скопирован в буфер обмена');
+    } catch {
+      setStatus('Не удалось скопировать пароль');
+    }
+  };
+
+  return (
+    <SettingsGroup title="Пароли" description="Сохранённые логины: импорт из Chrome, Edge и Firefox, экспорт в CSV">
+      <div className="settings-actions">
+        <label className="secondary-button password-import-label">
+          <Upload size={15} /> Импортировать из CSV…
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            aria-label="Импортировать пароли из CSV"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) onImportPasswords(file);
+            }}
+          />
+        </label>
+        <button type="button" className="secondary-button" disabled={!passwords.length} onClick={onExportPasswords}><Download size={15} /> Экспортировать в CSV</button>
+        <button type="button" className="secondary-button" onClick={() => setShowForm((value) => !value)} aria-expanded={showForm}><Plus size={15} /> Добавить вручную</button>
+      </div>
+      {showForm && (
+        <form
+          className="password-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onAddPassword(draft);
+            setDraft({ url: '', username: '', password: '', note: '' });
+            setShowForm(false);
+            setStatus('Пароль сохранён');
+          }}
+        >
+          <label className="settings-field"><span>Сайт</span><input required value={draft.url} onChange={(event) => setDraft({ ...draft, url: event.target.value })} placeholder="example.com" aria-label="Сайт" spellCheck={false} /></label>
+          <label className="settings-field"><span>Имя пользователя</span><input value={draft.username} onChange={(event) => setDraft({ ...draft, username: event.target.value })} aria-label="Имя пользователя" autoComplete="off" /></label>
+          <label className="settings-field"><span>Пароль</span><input required type="password" value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })} aria-label="Пароль" autoComplete="new-password" /></label>
+          <label className="settings-field"><span>Заметка</span><input value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} aria-label="Заметка" /></label>
+          <div className="settings-actions">
+            <button type="submit" className="primary-small">Сохранить</button>
+            <button type="button" className="secondary-button" onClick={() => setShowForm(false)}><X size={14} /> Отмена</button>
+          </div>
+        </form>
+      )}
+      {passwords.length ? (
+        <div className="password-list">
+          {passwords.map((entry) => (
+            <div key={entry.id} className="password-row">
+              <div className="password-row-main">
+                <strong>{hostname(entry.url) || entry.url}</strong>
+                <span>{entry.username || 'без логина'}{entry.note ? ` · ${entry.note}` : ''}</span>
+              </div>
+              <code>{visibleIds.has(entry.id) ? entry.password : '••••••••'}</code>
+              <button type="button" className="icon-button subtle" onClick={() => toggleVisible(entry.id)} aria-label={visibleIds.has(entry.id) ? 'Скрыть пароль' : 'Показать пароль'}>{visibleIds.has(entry.id) ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+              <button type="button" className="icon-button subtle" onClick={() => void copyPassword(entry.password)} aria-label="Копировать пароль"><Copy size={15} /></button>
+              <button type="button" className="icon-button subtle" onClick={() => onRemovePassword(entry.id)} aria-label="Удалить пароль"><Trash2 size={15} /></button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="settings-note">Паролей пока нет. Импортируйте CSV из Chrome, Edge или Firefox либо добавьте вручную.</p>
+      )}
+      {status && <p className="settings-note" role="status">{status}</p>}
+      <p className="settings-note">Пароли хранятся только локально в этом профиле. CSV-экспорт не шифруется — обращайтесь с файлом как с самими паролями.</p>
+    </SettingsGroup>
+  );
+}
+
 interface SettingsPanelProps {
   settings: Settings;
   onChange: (settings: Settings) => void;
@@ -496,6 +594,11 @@ interface SettingsPanelProps {
   onOpenIncognito: () => void;
   onOpenPermissions: () => void;
   onOpenExtensions?: () => void;
+  passwords: PasswordEntry[];
+  onImportPasswords: (file: File) => void;
+  onExportPasswords: () => void;
+  onAddPassword: (draft: PasswordDraft) => void;
+  onRemovePassword: (id: string) => void;
   currentUrl?: string | null;
   desktop: boolean;
   nativeKind?: 'electron' | 'tauri' | null;
@@ -541,6 +644,11 @@ function SettingsPanelInner({
   onOpenIncognito,
   onOpenPermissions,
   onOpenExtensions,
+  passwords,
+  onImportPasswords,
+  onExportPasswords,
+  onAddPassword,
+  onRemovePassword,
   currentUrl,
   desktop,
   nativeKind,
@@ -697,6 +805,7 @@ function SettingsPanelInner({
             <p className="settings-note">{settings.downloadFolder || 'Сейчас файлы сохраняются в системную папку «Загрузки».'}</p>
             {!desktop && <p className="settings-note">Выбор и открытие папок доступны в desktop-версии.</p>}
           </SettingsGroup>
+          <PasswordsGroup passwords={passwords} onImportPasswords={onImportPasswords} onExportPasswords={onExportPasswords} onAddPassword={onAddPassword} onRemovePassword={onRemovePassword} />
           <SettingsGroup title="Сброс и очистка" description="Сброс настроек, очистка истории и данных сайтов">
             <div className="settings-actions"><button type="button" className="secondary-button" onClick={onResetSettings}><RotateCcw size={15} /> Сбросить настройки</button><button type="button" className="danger-button" onClick={onClearData}><Trash2 size={15} /> Очистить историю и закладки</button></div>
             <div className="settings-actions data-clear-actions"><button type="button" className="danger-button" disabled={!desktop} onClick={onClearSiteData}><Trash2 size={15} /> Очистить cookies, кэш и данные сайтов</button></div>

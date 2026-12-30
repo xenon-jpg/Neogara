@@ -116,6 +116,16 @@ export interface Bookmark {
   folderId?: string;
 }
 
+export interface PasswordEntry {
+  id: string;
+  url: string;
+  username: string;
+  password: string;
+  note: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type PermissionChoice = 'ask' | 'allow' | 'deny';
 export type SitePermissionKey =
   | 'camera'
