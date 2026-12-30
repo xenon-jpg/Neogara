@@ -23,6 +23,7 @@ const settings: Settings = {
   downloadFolder: '',
   defaultPermissions: { ...DEFAULT_PERMISSION_DEFAULTS },
   shortcuts: { ...DEFAULT_SHORTCUTS },
+  updatePolicy: 'auto',
 };
 
 const callbacks = {

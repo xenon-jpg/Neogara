@@ -13,6 +13,7 @@ describe('settings normalization', () => {
       restoreTabs: false,
       showBookmarksBar: true,
       openLinksInNewTab: false,
+      updatePolicy: 'ask',
       shortcuts: { newTab: 'Cmd+Shift+T' },
       unknown: 'discard me',
     });
@@ -26,6 +27,7 @@ describe('settings normalization', () => {
       restoreTabs: false,
       showBookmarksBar: true,
       openLinksInNewTab: false,
+      updatePolicy: 'ask',
     });
     expect(settings.shortcuts.newTab).toBe('ctrl+shift+t');
     expect(settings).not.toHaveProperty('unknown');

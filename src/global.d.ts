@@ -62,7 +62,12 @@ export interface NeogaraBridge {
   installExtension?: (input: string, enableAfterInstall?: boolean) => Promise<ExtensionActionResult>;
   setExtensionEnabled?: (id: string, enabled: boolean) => Promise<ExtensionActionResult>;
   removeExtension?: (id: string) => Promise<ExtensionActionResult>;
-  onUpdateAvailable?: (callback: (info: UpdateInfo) => void) => () => void;
+  onUpdateState?: (callback: (state: UpdateState) => void) => () => void;
+  /** Legacy alias of onUpdateState kept for older renderer builds. */
+  onUpdateAvailable?: (callback: (state: UpdateState) => void) => () => void;
+  setUpdatePolicy?: (policy: UpdatePolicy) => Promise<unknown>;
+  checkForUpdatesNow?: () => Promise<unknown>;
+  downloadUpdate?: () => Promise<boolean>;
   applyUpdate?: () => Promise<boolean>;
   onExtensionsChanged?: (callback: () => void) => () => void;
   onTabEvent?: (callback: (event: NeogaraTabEvent) => void) => () => void;

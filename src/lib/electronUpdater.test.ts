@@ -5,13 +5,63 @@ const require = createRequire(import.meta.url);
 const {
   allowedCrossOriginHeaders,
   configureAutoUpdater,
+  fnv1aBucket,
   getGithubToken,
   githubFeedOptions,
+  passesRollout,
   redactToken,
+  rolloutPercentFor,
   startElectronAutoUpdate,
 } = require('../../electron/updater.cjs');
 
 describe('Electron automatic updates', () => {
+  const NOW = Date.parse('2026-12-29T12:00:00.000Z');
+  const DAY = 86_400_000;
+
+  const makeUpdater = (onCheck?: (listeners: Map<string, (payload?: any) => void>) => void) => {
+    const listeners = new Map<string, (payload?: any) => void>();
+    const updater: Record<string, any> = {
+      on: vi.fn((event: string, callback: (payload?: any) => void) => listeners.set(event, callback)),
+      setFeedURL: vi.fn(),
+      checkForUpdates: vi.fn(async () => {
+        onCheck?.(listeners);
+        return null;
+      }),
+      downloadUpdate: vi.fn(async () => null),
+      quitAndInstall: vi.fn(),
+    };
+    return { listeners, updater };
+  };
+
+  const startWith = async (updater: Record<string, any>, extra: Record<string, unknown> = {}) => {
+    const onState = vi.fn();
+    const controller = await startElectronAutoUpdate({
+      app: { isPackaged: true, getPath: () => '/nonexistent-neogara-userdata' },
+      platform: 'win32',
+      env: {},
+      logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+      autoUpdater: updater,
+      onState,
+      installId: 'install-test',
+      nowFn: () => NOW,
+      setTimeoutFn: () => 1,
+      setIntervalFn: () => 2,
+      clearTimeoutFn: vi.fn(),
+      clearIntervalFn: vi.fn(),
+      ...extra,
+    });
+    return { controller, onState };
+  };
+
+  const installIdInBucket = (min: number, max: number) => {
+    for (let index = 0; index < 1000; index += 1) {
+      const candidate = `rollout-install-${index}`;
+      const bucket = fnv1aBucket(candidate);
+      if (bucket >= min && bucket < max) return candidate;
+    }
+    throw new Error('no install id in bucket range');
+  };
+
   it('uses the application token first and ignores blank values', () => {
     expect(getGithubToken({
       NEOGARA_GITHUB_TOKEN: ' app-token ',
@@ -134,7 +184,7 @@ describe('Electron automatic updates', () => {
     controller.stop();
   });
 
-  it('enables automatic download and install on quit without overlapping checks', async () => {
+  it('installs on quit without overlapping checks and reports the downloaded state', async () => {
     const listeners = new Map<string, (payload?: unknown) => void>();
     const updater = {
       on: vi.fn((event: string, callback: (payload?: unknown) => void) => listeners.set(event, callback)),
@@ -168,14 +218,100 @@ describe('Electron automatic updates', () => {
       private: true,
       token: 'test-token',
     });
-    expect(updater).toMatchObject({ autoDownload: true, autoInstallEvent: 'onQuit', allowDowngrade: false, disableDifferentialDownload: true });
+    expect(updater).toMatchObject({ autoDownload: false, autoInstallEvent: 'onQuit', allowDowngrade: false, disableDifferentialDownload: true });
     expect(listeners.has('error')).toBe(true);
     await controller.check();
     scheduled?.();
     await Promise.resolve();
     expect(updater.checkForUpdates).toHaveBeenCalledTimes(2);
     listeners.get('update-downloaded')?.({ version: '9.9.9' });
-    expect(onState).toHaveBeenCalledWith({ version: '9.9.9', downloaded: true });
+    expect(onState).toHaveBeenCalledWith({ status: 'downloaded', version: '9.9.9', downloaded: true });
+    controller.stop();
+  });
+
+  it('stages rollouts by release age with a deterministic bucket', () => {
+    expect(rolloutPercentFor(undefined, NOW)).toBe(100);
+    expect(rolloutPercentFor('not-a-date', NOW)).toBe(100);
+    expect(rolloutPercentFor(new Date(NOW).toISOString(), NOW)).toBe(20);
+    expect(rolloutPercentFor(new Date(NOW - 13 * 3_600_000).toISOString(), NOW)).toBe(50);
+    expect(rolloutPercentFor(new Date(NOW - 30 * 3_600_000).toISOString(), NOW)).toBe(75);
+    expect(rolloutPercentFor(new Date(NOW - 3 * DAY).toISOString(), NOW)).toBe(100);
+    const bucket = fnv1aBucket('some-install');
+    expect(bucket).toBe(fnv1aBucket('some-install'));
+    expect(bucket).toBeLessThan(100);
+    expect(passesRollout('some-install', undefined, NOW)).toBe(true);
+    expect(passesRollout('some-install', new Date(NOW).toISOString(), NOW)).toBe(bucket < 20);
+  });
+
+  it('asks before downloading in ask policy, then downloads and applies on request', async () => {
+    const { listeners, updater } = makeUpdater((current) =>
+      current.get('update-available')?.({ version: '1.2.3', releaseDate: new Date(NOW - 3 * DAY).toISOString() }),
+    );
+    const { controller, onState } = await startWith(updater);
+    controller.setPolicy('ask');
+    await controller.check();
+    expect(onState).toHaveBeenCalledWith({ status: 'available', version: '1.2.3', downloaded: false });
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+
+    expect(controller.downloadUpdate()).toBe(true);
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(1);
+    listeners.get('download-progress')?.({ percent: 42.4 });
+    expect(onState).toHaveBeenCalledWith({ status: 'downloading', version: '1.2.3', percent: 42 });
+    listeners.get('update-downloaded')?.({ version: '1.2.3' });
+    expect(onState).toHaveBeenCalledWith({ status: 'downloaded', version: '1.2.3', downloaded: true });
+    expect(controller.applyUpdate()).toBe(true);
+    expect(updater.quitAndInstall).toHaveBeenCalledWith(false, true);
+    controller.stop();
+  });
+
+  it('downloads automatically in auto policy when the rollout bucket passes', async () => {
+    const { updater } = makeUpdater((current) =>
+      current.get('update-available')?.({ version: '1.2.3', releaseDate: new Date(NOW).toISOString() }),
+    );
+    const { controller } = await startWith(updater, { installId: installIdInBucket(0, 20) });
+    await controller.check();
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(1);
+    controller.stop();
+  });
+
+  it('defers fresh releases outside the rollout bucket, but manual checks bypass it', async () => {
+    const { updater } = makeUpdater((current) =>
+      current.get('update-available')?.({ version: '1.2.3', releaseDate: new Date(NOW).toISOString() }),
+    );
+    const { controller, onState } = await startWith(updater, { installId: installIdInBucket(20, 100) });
+    await controller.check();
+    expect(onState).toHaveBeenCalledWith({ status: 'uptodate' });
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+
+    await controller.checkNow();
+    expect(onState).toHaveBeenCalledWith({ status: 'available', version: '1.2.3', downloaded: false });
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+    controller.stop();
+  });
+
+  it('skips scheduled checks in manual policy but allows manual ones', async () => {
+    const { updater } = makeUpdater();
+    const { controller } = await startWith(updater);
+    controller.setPolicy('manual');
+    await expect(controller.check()).resolves.toBe(false);
+    expect(updater.checkForUpdates).not.toHaveBeenCalled();
+    await controller.checkNow();
+    expect(updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    controller.stop();
+  });
+
+  it('enables differential downloads only on the public feed', async () => {
+    const { updater } = makeUpdater();
+    const { controller } = await startWith(updater);
+    expect(updater.disableDifferentialDownload).toBe(false);
+    controller.stop();
+  });
+
+  it('broadcasts redacted errors to the renderer state', async () => {
+    const { listeners, updater } = makeUpdater();
+    const { controller, onState } = await startWith(updater, { env: { NEOGARA_GITHUB_TOKEN: 'secret-token' } });
+    listeners.get('error')?.(new Error('boom secret-token'));
+    expect(onState).toHaveBeenCalledWith({ status: 'error', message: 'boom [redacted]' });
     controller.stop();
   });
 });

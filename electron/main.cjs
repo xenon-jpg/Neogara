@@ -759,6 +759,15 @@ ipcMain.handle('permissions:respond', (event, id, allowed) => {
 ipcMain.handle('incognito:clear', () => clearIncognitoData());
 
 ipcMain.handle('update:apply', () => Boolean(autoUpdateController?.applyUpdate?.()));
+ipcMain.handle('update:set-policy', (_event, policy) => {
+  autoUpdateController?.setPolicy?.(policy);
+  return true;
+});
+ipcMain.handle('update:check-now', () => {
+  void autoUpdateController?.checkNow?.();
+  return Boolean(autoUpdateController);
+});
+ipcMain.handle('update:download', () => Boolean(autoUpdateController?.downloadUpdate?.()));
 
 ipcMain.handle('extensions:open-options', async (event, id) => {
   if (!extensionManager || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {

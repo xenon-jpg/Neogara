@@ -21,6 +21,7 @@ const settings: Settings = {
   pageZoom: 1,
   downloadFolder: '',
   defaultPermissions: { ...DEFAULT_PERMISSION_DEFAULTS },
+  updatePolicy: 'auto',
   shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
@@ -71,4 +72,24 @@ describe('SettingsPanel', () => {
     expect(tabs).toContain('временный профиль');
     expect(tabs).toContain('зависит от платформы');
   });
+  it('shows update policy, status and history in the about tab', () => {
+    const html = renderToString(
+      <SettingsPanel
+        {...callbacks}
+        settings={settings}
+        desktop
+        defaultTab="about"
+        updateState={{ status: 'downloaded', version: '9.9.9', downloaded: true }}
+        updateHistory={[{ version: '0.9.13', at: Date.UTC(2026, 11, 29, 10, 0) }]}
+        updateCheckLog={[{ at: Date.UTC(2026, 11, 29, 11, 0), result: 'downloaded', version: '9.9.9' }]}
+      />,
+    );
+    expect(html).toContain('Обновления');
+    expect(html).toContain('Спрашивать перед загрузкой');
+    expect(html).toContain('Перезапустить для обновления');
+    expect(html).toContain('История обновлений');
+    expect(html).toContain('0.9.13');
+    expect(html).toContain('Журнал проверок');
+  });
+
 });

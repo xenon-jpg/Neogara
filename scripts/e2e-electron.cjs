@@ -216,8 +216,24 @@ async function browserScenario({ app, page, fixture }) {
 
   // Verify that the real preload IPC persists a site rule, without claiming
   // that Tauri has Electron's asynchronous permission prompt.
+  // The permissions panel derives its current-site row from the active
+  // tab URL; wait until the shell address bar shows the article URL before
+  // opening it, so the row cannot race tab-state propagation.
+  await page.waitForFunction(() => {
+    const value = document.querySelector('.address-bar input')?.value || '';
+    return value.includes('127.0.0.1') && value.includes('/article');
+  }, null, { timeout: 30_000 });
   await openMenuItem(page, { name: 'Разрешения сайтов', exact: true });
-  await page.getByLabel('Геолокация — 127.0.0.1', { exact: true }).selectOption('deny');
+  const geolocationSelect = page.getByLabel('Геолокация — 127.0.0.1', { exact: true });
+  try {
+    await geolocationSelect.waitFor({ timeout: 30_000 });
+  } catch (error) {
+    const address = await page.getByRole('textbox', { name: 'Адресная строка', exact: true }).inputValue().catch(() => '(no address bar)');
+    const bodyText = await page.locator('body').innerText().catch(() => '(no body text)');
+    console.error(`Permissions panel diagnostics: address=${address}\n${bodyText.slice(0, 2000)}`);
+    throw error;
+  }
+  await geolocationSelect.selectOption('deny');
   await page.waitForFunction(() => {
     const rules = JSON.parse(localStorage.getItem('neogara.permissions') || '{}');
     return rules['127.0.0.1']?.geolocation === 'deny';

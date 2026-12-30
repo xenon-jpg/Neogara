@@ -163,6 +163,40 @@ async fn choose_download_folder(
     result
 }
 
+/// Thin command wrappers over `updater::*_impl`. The `#[tauri::command]`
+/// glue (`__cmd__*`) must live in this module: wrappers generated inside the
+/// `updater` submodule are not visible to `generate_handler!` here.
+#[tauri::command]
+async fn set_update_policy(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, updater::UpdateRuntime>,
+    policy: String,
+) -> Result<(), String> {
+    updater::set_update_policy_impl(&app, &runtime, &policy).await;
+    Ok(())
+}
+
+#[tauri::command]
+fn check_for_updates_now(app: tauri::AppHandle) -> Result<(), String> {
+    updater::check_for_updates_now_impl(app)
+}
+
+#[tauri::command]
+async fn download_update(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, updater::UpdateRuntime>,
+) -> Result<bool, String> {
+    updater::download_update_impl(&app, &runtime).await
+}
+
+#[tauri::command]
+fn apply_update(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, updater::UpdateRuntime>,
+) -> Result<bool, String> {
+    updater::apply_update_impl(&app, &runtime)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -203,9 +237,22 @@ pub fn run() {
             toggle_browser_picture_in_picture,
             clear_browsing_data,
             clear_incognito,
+            set_update_policy,
+            check_for_updates_now,
+            download_update,
+            apply_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Neogara");
+        .build(tauri::generate_context!())
+        .expect("error while building Neogara")
+        // Install-on-quit parity with the Electron shell: a downloaded update
+        // is applied while the app exits instead of mid-session.
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if updater::install_pending_on_exit(app_handle) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }
 
 #[cfg(test)]
