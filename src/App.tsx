@@ -250,6 +250,31 @@ export function createTab(url: string | null = null, incognito = false, options:
   };
 }
 
+/**
+ * Validates restored history entries before they enter state: a
+ * malformed record (non-object, missing id/url, non-finite or
+ * non-positive visitedAt) is dropped instead of being re-persisted
+ * on the next write and breaking date rendering.
+ */
+export function normalizeHistory(value: unknown): HistoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  const entries: HistoryEntry[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.id !== 'string' || !entry.id) continue;
+    if (typeof entry.url !== 'string' || !entry.url) continue;
+    if (typeof entry.visitedAt !== 'number' || !Number.isFinite(entry.visitedAt) || entry.visitedAt <= 0) continue;
+    entries.push({
+      id: entry.id,
+      title: typeof entry.title === 'string' ? entry.title : '',
+      url: entry.url,
+      visitedAt: entry.visitedAt,
+    });
+  }
+  return entries;
+}
+
 function readStorage<T>(key: string, fallback: T): T {
   try {
     const value = localStorage.getItem(key);
@@ -296,7 +321,7 @@ export function loadTabs(restore = true): Tab[] {
         // canonicalize the in-memory tab (and the next storage write).
         url: internalPage ? internalPageToUrl(internalPage) : tab.url,
         internalPage,
-        title: internalPage ? internalTabTitle(internalPage) : tab.url ? tab.title : '',
+        title: internalPage ? internalTabTitle(internalPage) : tab.url ? (typeof tab.title === 'string' && tab.title ? tab.title : tab.url) : '',
         loading: Boolean(tab.url && !internalPage),
         error: undefined,
         reloadToken: 0,
@@ -825,7 +850,7 @@ export default function App() {
   const suspendedScrollRef = useRef(new Map<string, { x: number; y: number }>());
   const [address, setAddress] = useState('');
   const [addressFocused, setAddressFocused] = useState(false);
-  const [history, setHistory] = useState<HistoryEntry[]>(() => readStorage('neogara.history', []));
+  const [history, setHistory] = useState<HistoryEntry[]>(() => normalizeHistory(readStorage('neogara.history', [])));
   const [bookmarks, setBookmarks] = useState<Bookmark[]>(() => normalizeBookmarks(readStorage('neogara.bookmarks', [])));
   const [bookmarkFolders, setBookmarkFolders] = useState<BookmarkFolder[]>(() => normalizeBookmarkFolders(readStorage('neogara.bookmarkFolders', [])));
   const [tabGroups, setTabGroups] = useState<TabGroup[]>(() => normalizeTabGroups(readStorage('neogara.tabGroups', [])));
@@ -2407,7 +2432,7 @@ export default function App() {
         <div className="panel-scrim" onClick={() => setPanel(null)}>
           <aside className={`side-panel ${panel === 'history' ? 'history-side-panel' : ''}`} onClick={(event) => event.stopPropagation()}>
             <button className="panel-close icon-button" onClick={() => setPanel(null)} aria-label="Закрыть панель"><X size={18} /></button>
-            {panel === 'history' && <HistoryPanel entries={history} bookmarkedUrls={bookmarkUrls} onNavigate={stableNavigate} onOpenInNewTab={openHistoryInNewTab} onRemove={removeHistoryEntry} onRemoveMany={removeHistoryEntries} onToggleBookmark={toggleBookmarkForEntry} onClear={clearHistory} />}
+            {panel === 'history' && <HistoryPanel entries={history} bookmarkedUrls={bookmarkUrls} onNavigate={stableNavigate} onOpenInNewTab={openHistoryInNewTab} onRemove={removeHistoryEntry} onRemoveMany={removeHistoryEntries} onToggleBookmark={toggleBookmarkForEntry} onClear={clearHistory} historyShortcut={shortcutLabel(settings.shortcuts.history)} />}
             {panel === 'bookmarks' && <BookmarksPanel
               bookmarks={bookmarks}
               folders={bookmarkFolders}

@@ -76,6 +76,8 @@ interface HistoryPanelProps {
   onRemoveMany: (ids: string[]) => void;
   onToggleBookmark: (entry: HistoryEntry) => void;
   onClear: () => void;
+  /** Formatted shortcut that opens this panel; shown in the empty state. */
+  historyShortcut?: string;
 }
 
 function historyDayKey(timestamp: number): string {
@@ -97,7 +99,7 @@ function historyClock(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 }
 
-function HistoryPanelInner({ entries, bookmarkedUrls, onNavigate, onOpenInNewTab, onRemove, onRemoveMany, onToggleBookmark, onClear }: HistoryPanelProps) {
+function HistoryPanelInner({ entries, bookmarkedUrls, onNavigate, onOpenInNewTab, onRemove, onRemoveMany, onToggleBookmark, onClear, historyShortcut }: HistoryPanelProps) {
   const [query, setQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
   const [menuEntryId, setMenuEntryId] = useState<string | null>(null);
@@ -174,7 +176,7 @@ function HistoryPanelInner({ entries, bookmarkedUrls, onNavigate, onOpenInNewTab
         subtitle="Твои недавние страницы"
         action={entries.length > 0 ? <button className="icon-button subtle" onClick={onClear} title="Очистить историю"><Trash2 size={16} /></button> : undefined}
       />
-      <label className="panel-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти в истории" /></label>
+      <label className="panel-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти в истории" aria-label="Поиск в истории" /></label>
       {selectedIds.size > 0 && (
         <div className="history-selection-bar">
           <span>Выбрано: {selectedIds.size}</span>
@@ -247,7 +249,7 @@ function HistoryPanelInner({ entries, bookmarkedUrls, onNavigate, onOpenInNewTab
               );
             })}
           </section>
-        )) : <div className="panel-empty"><span><History size={25} /></span><h3>{query ? 'Ничего не найдено' : 'История пока пуста'}</h3><p>{query ? 'Попробуй другой запрос.' : 'Здесь появятся посещённые страницы.'}</p></div>}
+        )) : <div className="panel-empty"><span><History size={25} /></span><h3>{query ? 'Ничего не найдено' : 'История пока пуста'}</h3><p>{query ? 'Попробуй другой запрос.' : historyShortcut ? `Здесь появятся посещённые страницы. История открывается по ${historyShortcut}.` : 'Здесь появятся посещённые страницы.'}</p></div>}
       </div>
     </div>
   );
@@ -311,7 +313,7 @@ function BookmarksPanelInner({ bookmarks, folders, currentUrl, onNavigate, onRem
           <button className="icon-button subtle" onClick={onAdd} disabled={!currentUrl} title="Добавить текущую страницу"><Bookmark size={16} /></button>
         </div>}
       />
-      <label className="panel-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти закладку" /></label>
+      <label className="panel-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти закладку" aria-label="Поиск в закладках" /></label>
       <div className="bookmark-folder-bar">
         <select value={folderFilter} onChange={(event) => setFolderFilter(event.target.value)} aria-label="Фильтр папок закладок"><option value="all">Все закладки</option>{folderOptions}<option value="unfiled">Без папки</option></select>
         <button type="button" className="secondary-button" onClick={() => setShowFolderForm((value) => !value)}><FolderPlus size={14} /> Папка</button>

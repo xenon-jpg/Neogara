@@ -4,6 +4,10 @@
 The eye logo is cropped to its content, fitted onto a black square
 canvas and masked with rounded corners. Run after replacing the master;
 Pillow is required (already declared in the repo dev requirements).
+
+Android/iOS assets stay square and opaque (the platforms apply their
+own masks). Adaptive foregrounds keep transparency with the art inside
+the 66% safe zone, over a solid black adaptive background layer.
 """
 
 import pathlib
@@ -27,14 +31,17 @@ def rounded_mask(size: int, radius: int) -> Image.Image:
     return mask
 
 
-def load_master() -> Image.Image:
+def load_art() -> Image.Image:
+    """Master eye art cropped to its content, transparent background."""
     image = Image.open(SOURCE).convert("RGBA")
     # Crop near-black margins so the mark fills the icon consistently.
     luminance = image.convert("L").point(lambda value: 255 if value > 18 else 0)
     bbox = luminance.getbbox()
-    if bbox:
-        image = image.crop(bbox)
+    return image.crop(bbox) if bbox else image
 
+
+def load_master() -> Image.Image:
+    image = load_art()
     canvas = Image.new("RGBA", (MASTER_SIZE, MASTER_SIZE), (0, 0, 0, 255))
     scale = (MASTER_SIZE * CONTENT_SHARE) / max(image.size)
     resized = image.resize(
@@ -72,6 +79,42 @@ def main() -> None:
         size = Image.open(path).size[0]
         render(master, size).save(path)
         print(f"wrote {path.name} ({size})")
+
+    # Android (legacy mipmaps, adaptive foreground/background) and iOS
+    # icons keep their existing pixel sizes. Platforms mask these
+    # themselves, so they stay square: legacy/iOS opaque black with
+    # the fitted art, adaptive foregrounds transparent with the art
+    # inside the central 66% safe zone.
+    art = load_art()
+    for path in sorted(ICONS_DIR.glob("android/**/*.png")):
+        size = Image.open(path).size[0]
+        if "foreground" in path.name:
+            canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            scale = (size * 0.66) / max(art.size)
+            piece = art.resize(
+                (max(1, round(art.size[0] * scale)), max(1, round(art.size[1] * scale))),
+                Image.LANCZOS,
+            )
+            canvas.alpha_composite(piece, ((size - piece.size[0]) // 2, (size - piece.size[1]) // 2))
+            canvas.save(path)
+        elif "background" in path.name:
+            Image.new("RGBA", (size, size), (0, 0, 0, 255)).save(path)
+        else:
+            master.resize((size, size), Image.LANCZOS).save(path)
+        print(f"wrote {path.relative_to(ICONS_DIR)} ({size})")
+
+    # Solid-black adaptive background layer next to every foreground.
+    for path in sorted(ICONS_DIR.glob("android/**/ic_launcher_foreground.png")):
+        background = path.with_name("ic_launcher_background.png")
+        if not background.exists():
+            size = Image.open(path).size[0]
+            Image.new("RGBA", (size, size), (0, 0, 0, 255)).save(background)
+            print(f"wrote {background.relative_to(ICONS_DIR)} ({size})")
+
+    for path in sorted(ICONS_DIR.glob("ios/*.png")):
+        size = Image.open(path).size[0]
+        master.resize((size, size), Image.LANCZOS).save(path)
+        print(f"wrote {path.relative_to(ICONS_DIR)} ({size})")
 
     # Windows ICO container with the standard size ladder.
     master_512.save(

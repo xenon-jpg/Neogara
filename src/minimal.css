@@ -70,9 +70,8 @@
   padding: 0 16px;
   border: 1px solid rgba(255, 59, 71, .32);
   border-radius: 14px;
-  background: rgba(18, 16, 20, .92);
+  background: var(--panel);
   box-shadow: 0 12px 40px rgba(0, 0, 0, .28);
-  backdrop-filter: blur(18px);
   transform: translate(-50%, -50%);
   pointer-events: auto;
   transition: border-color .18s, box-shadow .18s;

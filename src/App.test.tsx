@@ -1,6 +1,6 @@
 import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import App, { createTab, loadSettings, loadTabs } from './App';
+import App, { createTab, loadSettings, loadTabs, normalizeHistory } from './App';
 
 describe('Neogara renderer', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -55,5 +55,29 @@ describe('Neogara renderer', () => {
     vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'neogara.tabs' ? JSON.stringify([pinned]) : null });
     const restored = loadTabs();
     expect(restored[0]).toMatchObject({ id: pinned.id, pinned: true, groupId: 'work', readingMode: false });
+  });
+
+  it('drops malformed history entries instead of restoring them', () => {
+    const good = { id: 'a', title: 'Example', url: 'https://example.com', visitedAt: 1700000000000 };
+    const result = normalizeHistory([
+      good,
+      { id: 'b', title: 'Bad date', url: 'https://b.example', visitedAt: 'yesterday' },
+      { id: 'c', url: 'https://c.example', visitedAt: 1700000000000 },
+      'not-an-object',
+      { title: 'No id', url: 'https://d.example', visitedAt: 1700000000000 },
+      { id: 'e', title: 'Zero date', url: 'https://e.example', visitedAt: 0 },
+    ]);
+    expect(result).toEqual([
+      good,
+      { id: 'c', title: '', url: 'https://c.example', visitedAt: 1700000000000 },
+    ]);
+    expect(normalizeHistory({ nope: true })).toEqual([]);
+    expect(normalizeHistory(null)).toEqual([]);
+  });
+
+  it('restores a saved tab title as the URL when the stored title is not a string', () => {
+    const saved = { id: 'tab-1', title: 42, url: 'https://example.com/article', loading: false };
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'neogara.tabs' ? JSON.stringify([saved]) : null });
+    expect(loadTabs()[0].title).toBe('https://example.com/article');
   });
 });
