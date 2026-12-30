@@ -1,67 +1,115 @@
 #!/usr/bin/env python3
-"""Draws the Neogara master logo (assets/app-logo.png): a filled white
-almond eye, slightly tilted, with a solid blood-red pupil.
+"""Draws the Neogara master logo (assets/app-logo.png): the eye rendered
+as bold ASCII glyphs — a white almond of dense characters, a blood-red
+pupil ring and a dark hole — on a transparent background.
 
-Geometry is defined in a 48-unit box — the same system as
-assets/mark.svg and LogoMark in src/components/Logo.tsx: the almond
-spans x=4..44 (44 units wide, so the pupil is ~4px across at a 16px
-icon), the pupil is a solid #ef263b disc of radius 6.5 at the center,
-and the whole mark is tilted -8 degrees. The background stays
-transparent; scripts/generate-icons.py puts the art on the black
-rounded substrate. Supersampled for clean edges.
-
-Run this, then scripts/generate-icons.py to rebuild every icon.
+The sclera grid was sampled from the reference ASCII-eye artwork:
+each cell's brightness maps onto the ramp " .:-=+*#%$@B8". The pupil
+is reconstructed geometrically from measurements on the same artwork
+(elliptical ring around (286,191) source px, radii ~97x85, dark hole
+inside 0.55R), because raw color sampling smears the ring. Ring
+glyphs are drawn in solid #ef263b. Terminal cell aspect is 1.5 (line
+spacing / char advance). Rendered with JetBrains Mono Bold (vendored
+in assets/fonts/) plus a stroke for extra ink weight, so the mark
+stays chunky from the 512px icon down to favicon size. Run this, then
+scripts/generate-icons.py.
 """
 
-import math
 import pathlib
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "assets" / "app-logo.png"
+FONT_CANDIDATES = [
+    ROOT / "assets" / "fonts" / "JetBrainsMono-Bold.ttf",
+    pathlib.Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"),
+    pathlib.Path("C:/Windows/Fonts/consolas.ttf"),
+]
 SIZE = 1760
 SS = 3  # supersampling factor
 S = SIZE * SS
-CX = CY = S // 2
-UNIT = S / 48.0
-TILT = math.radians(-8)
 EYE_WHITE = (250, 246, 246, 255)
 PUPIL_RED = (0xEF, 0x26, 0x3B, 255)  # #ef263b
 
+GLYPHS = [
+    '              =',
+    '        =++*++++*+==++== =',
+    '    =  =#**#*#*****++++==       ==',
+    '  +== =%#%#%%%%####*++=  $$$$$$$++*+==',
+    '==++  *%#$#%#%%##*++= $@@@@@@@@@@@$**+++==',
+    '+++=  %%%$%%%%%#*++=$@@@BBBBBBBBB@@@$#*+**++',
+    '++#  =$%%$%%%%%#*+$@@@BBB88   88BBB@@@$%###*++++=',
+    '==+  +%###%%#%%##$@@BBB8         8BB@@@$#%#####**',
+    '==*  =#%####%%%%#$@@BB8           8BB@@$#%%%%#%%#   ** =',
+    '      %%%%%%%%%##$@BB8             8BB@$#%%%%%%%#=  ##++',
+    '     =%%$$$%%%%%#@@BB8             8BB@$*##%%%$%#  =#%#*+=',
+    '      +#%%#%%%%##$@@BB8           8BB@@$###%#%%#+  +#%#*=+',
+    '        +**%%$%%#$@@BB88         88BB@@$%%%%#%%#+  #%%*+=+',
+    '           ##%$%%*$@@BBB88     88BB@@@$%#%%%%%%*  +%%#**+=',
+    '             *##%#*$$@@BBBBBBBBBB@@@$$%%#%%%#%#   #%##*===',
+    '                *##%%$$@@@@@@@@@@@$$%%%%%%%%%%*  *$%#*++==',
+    '                   +#%#%$$$$$$$$$#%%%%%%#%##%+  #%%%**====',
+    '                      +**#%$%%%#$$$%%$%%%$$%+  *$%%%*+++ =',
+    '                          =+****%#%%%%%%%%*=  *%$##*+=       #',
+    '                               =***##%#%#+   *##* =        ##+',
+    '                                                             %',
+    '                                                             %',
+]
 
-def cubic(p0, p1, p2, p3, n=160):
-    points = []
-    for i in range(n + 1):
-        t = i / n
-        mt = 1 - t
-        x = mt**3 * p0[0] + 3 * mt * mt * t * p1[0] + 3 * mt * t * t * p2[0] + t**3 * p3[0]
-        y = mt**3 * p0[1] + 3 * mt * mt * t * p1[1] + 3 * mt * t * t * p2[1] + t**3 * p3[1]
-        points.append((x, y))
-    return points
+RED = [
+    '',
+    '',
+    '',
+    '                         $$$$$$$',
+    '                      $@@@@@@@@@@@$',
+    '                    $@@@BBBBBBBBB@@@$',
+    '                  $@@@BBB88   88BBB@@@$',
+    '                 $@@BBB8         8BB@@@$',
+    '                 $@@BB8           8BB@@$',
+    '                 $@BB8             8BB@$',
+    '                 @@BB8             8BB@$',
+    '                 $@@BB8           8BB@@$',
+    '                 $@@BB88         88BB@@$',
+    '                  $@@BBB88     88BB@@@$',
+    '                   $$@@BBBBBBBBBB@@@$$',
+    '                     $$@@@@@@@@@@@$$',
+    '                        $$$$$$$$$',
+    '',
+    '',
+    '',
+    '',
+    '',
+]
 
 
-def pt(x, y):
-    """48-unit box coordinates -> supersampled pixels, tilted -8 degrees
-    around the center so the mark keeps its slight lean."""
-    dx = (x - 24) * UNIT
-    dy = (y - 24) * UNIT
-    rx = dx * math.cos(TILT) - dy * math.sin(TILT)
-    ry = dx * math.sin(TILT) + dy * math.cos(TILT)
-    return (CX + rx, CY + ry)
+def load_font(size):
+    for path in FONT_CANDIDATES:
+        if path.exists():
+            return ImageFont.truetype(str(path), size)
+    tried = ", ".join(str(p) for p in FONT_CANDIDATES)
+    raise SystemExit(f"No bold monospace font found; tried: {tried}")
 
 
 def draw_logo():
+    cols = max(len(row) for row in GLYPHS)
+    # Fit the block width to 95% of the canvas, then place it centered.
+    probe = load_font(100)
+    font_size = max(8, round(100 * (S * 0.95) / (probe.getlength("M") * cols)))
+    font = load_font(font_size)
+    advance = font.getlength("M")
+    stroke = max(1, font_size // 10)
+    line_spacing = advance * 1.5
+    x0 = (S - advance * cols) / 2
+    y0 = (S - line_spacing * len(GLYPHS)) / 2
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    # Filled almond: two curves meeting at x=4 and x=44.
-    left, right = pt(4, 24), pt(44, 24)
-    upper = cubic(left, pt(12, 9), pt(36, 9), right)
-    lower = cubic(right, pt(36, 39), pt(12, 39), left)
-    draw.polygon(upper + lower[1:-1], fill=EYE_WHITE)
-    # Solid pupil (rotation-invariant, so no tilt math needed).
-    r = 6.5 * UNIT
-    draw.ellipse([CX - r, CY - r, CX + r, CY + r], fill=PUPIL_RED)
+    for index, row in enumerate(GLYPHS):
+        if row.strip():
+            draw.text((x0, y0 + index * line_spacing), row, font=font, fill=EYE_WHITE, stroke_width=stroke, stroke_fill=EYE_WHITE)
+    for index, row in enumerate(RED):
+        if row.strip():
+            draw.text((x0, y0 + index * line_spacing), row, font=font, fill=PUPIL_RED, stroke_width=stroke, stroke_fill=PUPIL_RED)
     return img.resize((SIZE, SIZE), Image.LANCZOS)
 
 

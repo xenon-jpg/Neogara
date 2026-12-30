@@ -1,10 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
-  <!-- Neogara mark: filled almond eye tilted -8 degrees, solid pupil
-       #ef263b (radius 6.5), outer span 44 units. The almond follows
-       currentColor; mirrors LogoMark in src/components/Logo.tsx and
-       scripts/generate-logo.py. -->
-  <g transform="rotate(-8 24 24)">
-    <path d="M4 24C12 9 36 9 44 24C36 39 12 39 4 24Z" fill="currentColor"/>
-    <circle cx="24" cy="24" r="6.5" fill="#ef263b"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" font-family="'JetBrains Mono', monospace" font-weight="700" font-size="3.2" style="white-space:pre">
+  <!-- Neogara mark: the eye as bold ASCII glyphs. Mirrors LogoMark in
+       src/components/Logo.tsx and the master rendered by
+       scripts/generate-logo.py. Glyphs follow currentColor; the pupil
+       is solid #ef263b. -->
+    <text x="0" y="13.648" fill="currentColor">   =+++==</text>
+    <text x="0" y="16.528" fill="currentColor">= *#%##+= $$$+=</text>
+    <text x="0" y="19.408" fill="currentColor">+ %%%%*$@B88BB@#*+=</text>
+    <text x="0" y="22.288" fill="currentColor">==##%%$@8     B@%%%* +</text>
+    <text x="0" y="25.168" fill="currentColor">  #%%%$B8     B@##%*=%+</text>
+    <text x="0" y="28.048" fill="currentColor">   =#%#@B8  8B@%%%# ##+=</text>
+    <text x="0" y="30.928" fill="currentColor">      +#%@@@@$%%%%*+%*=</text>
+    <text x="0" y="33.808" fill="currentColor">         =**#%%%%++%*=  =</text>
+    <text x="0" y="36.688" fill="currentColor">                        *</text>
+    <text x="0" y="16.528" fill="#ef263b">          $$$</text>
+    <text x="0" y="19.408" fill="#ef263b">       $@B88BB@</text>
+    <text x="0" y="22.288" fill="#ef263b">      $@8     B@</text>
+    <text x="0" y="25.168" fill="#ef263b">      $B8     B@</text>
+    <text x="0" y="28.048" fill="#ef263b">       @B8  8B@</text>
+    <text x="0" y="30.928" fill="#ef263b">         @@@@$</text>
 </svg>

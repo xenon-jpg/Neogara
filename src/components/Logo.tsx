@@ -1,17 +1,49 @@
 /**
- * Neogara brand mark: a filled almond eye, slightly tilted, with a
- * solid blood-red pupil. Geometry (48-unit box, outer span 44, pupil
- * radius 6.5) mirrors assets/mark.svg and scripts/generate-logo.py.
- * The almond follows currentColor so it adapts to the theme; the
- * pupil stays blood-red in every theme (brand constant).
+ * Neogara brand mark: the eye rendered as bold ASCII glyphs — the
+ * same artwork as assets/app-logo.png and assets/mark.svg at UI
+ * scale. Glyphs follow currentColor so the almond adapts to the
+ * theme; the pupil stays blood-red (#ef263b) in every theme.
+ * JetBrains Mono keeps the columns aligned.
  */
+const GLYPH_ROWS = [
+    "   =+++==",
+    "= *#%##+= $$$+=",
+    "+ %%%%*$@B88BB@#*+=",
+    "==##%%$@8     B@%%%* +",
+    "  #%%%$B8     B@##%*=%+",
+    "   =#%#@B8  8B@%%%# ##+=",
+    "      +#%@@@@$%%%%*+%*=",
+    "         =**#%%%%++%*=  =",
+    "                        *",
+  ];
+const RED_ROWS = [
+    "",
+    "          $$$",
+    "       $@B88BB@",
+    "      $@8     B@",
+    "      $B8     B@",
+    "       @B8  8B@",
+    "         @@@@$",
+    "",
+    "",
+  ];
+const FONT_SIZE = 3.2;
+const LINE_HEIGHT = 2.88;
+const FIRST_BASELINE = 13.648;
+
 export function LogoMark({ className = '' }: { className?: string }) {
   return (
-    <svg className={className} viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
-      <g transform="rotate(-8 24 24)">
-        <path d="M4 24C12 9 36 9 44 24C36 39 12 39 4 24Z" fill="currentColor" />
-        <circle cx="24" cy="24" r="6.5" fill="#ef263b" />
-      </g>
+    <svg className={className} viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false" style={{ whiteSpace: 'pre' }}>
+      {GLYPH_ROWS.map((row, index) => (
+        row.trim()
+          ? <text key={index} x={0} y={FIRST_BASELINE + index * LINE_HEIGHT} fill="currentColor" fontFamily="'JetBrains Mono Variable', 'JetBrains Mono', monospace" fontWeight={700} fontSize={FONT_SIZE}>{row}</text>
+          : null
+      ))}
+      {RED_ROWS.map((row, index) => (
+        row.trim()
+          ? <text key={index} x={0} y={FIRST_BASELINE + index * LINE_HEIGHT} fill="#ef263b" fontFamily="'JetBrains Mono Variable', 'JetBrains Mono', monospace" fontWeight={700} fontSize={FONT_SIZE}>{row}</text>
+          : null
+      ))}
     </svg>
   );
 }

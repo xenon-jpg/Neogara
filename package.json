@@ -1,6 +1,6 @@
 {
   "name": "neogara-browser",
-  "version": "0.9.15",
+  "version": "0.9.16",
   "private": true,
   "description": "Neogara desktop browser",
   "engines": {
@@ -24,7 +24,8 @@
     "postinstall": "node scripts/install-electron.cjs"
   },
   "dependencies": {
-    "@fontsource-variable/google-sans": "^6.0.0",
+    "@fontsource-variable/jetbrains-mono": "^6.0.1",
+    "@fontsource-variable/manrope": "^6.0.0",
     "@ghostery/adblocker-electron": "^2.20.3",
     "@tauri-apps/api": "^2.13.0",
     "electron-updater": "7.0.0-alpha.17",
