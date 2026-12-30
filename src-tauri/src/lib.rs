@@ -171,8 +171,9 @@ async fn set_update_policy(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, updater::UpdateRuntime>,
     policy: String,
-) {
+) -> Result<(), String> {
     updater::set_update_policy_impl(&app, &runtime, &policy).await;
+    Ok(())
 }
 
 #[tauri::command]
