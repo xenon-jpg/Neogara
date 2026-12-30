@@ -645,7 +645,7 @@ mod tests {
         .is_none());
         assert!(github_asset_url("http://api.github.com/repos/xenon-jpg/Neogara/releases/assets/123").is_none());
         assert!(github_asset_url("https://user@api.github.com/repos/xenon-jpg/Neogara/releases/assets/123").is_none());
-        assert!(github_asset_url("https://api.github.com/repos/xenon-jpg/Neogara/releases/assets/123").is_none());
+        assert!(github_asset_url("https://api.github.com/repos/xenon-jpg/Neogara/releases/assets/123/other").is_none());
         assert!(github_asset_url("https://api.github.com/repos/xenon-jpg/Neogara/releases/assets/not-a-number").is_none());
         assert!(github_asset_url("https://api.github.com/repos/xenon-jpg/Neogara/releases/assets/123?token=secret").is_none());
     }
