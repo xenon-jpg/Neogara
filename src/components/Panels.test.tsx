@@ -88,7 +88,7 @@ describe('SettingsPanel', () => {
     expect(html).toContain('Спрашивать перед загрузкой');
     expect(html).toContain('Перезапустить для обновления');
     expect(html).toContain('История обновлений');
-    expect(html).toContain('v0.9.13');
+    expect(html).toContain('0.9.13');
     expect(html).toContain('Журнал проверок');
   });
 

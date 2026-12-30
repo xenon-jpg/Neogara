@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
@@ -447,19 +447,17 @@ async fn run_cycle(app: &AppHandle, runtime: &UpdateRuntime, token: Option<&str>
     runtime.checking.store(false, Ordering::SeqCst);
 }
 
-/// Renderer bridge: persist the user's update policy. Switching back to
-/// automatic starts a background cycle right away.
-#[tauri::command]
-pub(crate) async fn set_update_policy(
-    app: AppHandle,
-    runtime: State<'_, UpdateRuntime>,
-    policy: String,
-) {
-    let next = UpdatePolicy::parse(&policy);
+/// Renderer bridge implementation: persist the user's update policy.
+/// Switching back to automatic starts a background cycle right away. The
+/// `#[tauri::command]` wrappers live in lib.rs (command wrappers generated
+/// in a submodule are not visible to `generate_handler!` in the crate root).
+pub(crate) async fn set_update_policy_impl(app: &AppHandle, runtime: &UpdateRuntime, policy: &str) {
+    let next = UpdatePolicy::parse(policy);
     let changed = *lock(&runtime.policy) != next;
     *lock(&runtime.policy) = next;
     if changed && next == UpdatePolicy::Auto {
         let token = github_token();
+        let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let runtime = app.state::<UpdateRuntime>();
             run_cycle(&app, &runtime, token.as_deref(), false).await;
@@ -467,10 +465,10 @@ pub(crate) async fn set_update_policy(
     }
 }
 
-/// Renderer bridge: explicit "check now" from Settings. Always allowed,
-/// including in the manual-only policy, and bypasses the rollout gate.
-#[tauri::command]
-pub(crate) fn check_for_updates_now(app: AppHandle) -> Result<(), String> {
+/// Renderer bridge implementation: explicit "check now" from Settings.
+/// Always allowed, including in the manual-only policy, and bypasses the
+/// rollout gate.
+pub(crate) fn check_for_updates_now_impl(app: AppHandle) -> Result<(), String> {
     let token = github_token();
     tauri::async_runtime::spawn(async move {
         let runtime = app.state::<UpdateRuntime>();
@@ -479,11 +477,11 @@ pub(crate) fn check_for_updates_now(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Renderer bridge: download an available update the user approved.
-#[tauri::command]
-pub(crate) async fn download_update(
-    app: AppHandle,
-    runtime: State<'_, UpdateRuntime>,
+/// Renderer bridge implementation: download an available update the user
+/// approved.
+pub(crate) async fn download_update_impl(
+    app: &AppHandle,
+    runtime: &UpdateRuntime,
 ) -> Result<bool, String> {
     if lock(&runtime.pending).is_some() {
         return Ok(true);
@@ -491,18 +489,18 @@ pub(crate) async fn download_update(
     let Some(update) = lock(&runtime.available).take() else {
         return Ok(false);
     };
-    match download_and_store(&app, &runtime, update).await {
+    match download_and_store(app, runtime, update).await {
         Ok(()) => Ok(true),
         Err(message) => {
-            emit_error(&app, &message);
+            emit_error(app, &message);
             Err(message)
         }
     }
 }
 
-/// Renderer bridge: install the downloaded update now (restart to apply).
-#[tauri::command]
-pub(crate) fn apply_update(app: AppHandle, runtime: State<'_, UpdateRuntime>) -> Result<bool, String> {
+/// Renderer bridge implementation: install the downloaded update now
+/// (restart to apply).
+pub(crate) fn apply_update_impl(app: &AppHandle, runtime: &UpdateRuntime) -> Result<bool, String> {
     let Some(pending) = lock(&runtime.pending).take() else {
         return Ok(false);
     };

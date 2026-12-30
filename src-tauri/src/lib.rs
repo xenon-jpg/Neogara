@@ -163,6 +163,39 @@ async fn choose_download_folder(
     result
 }
 
+/// Thin command wrappers over `updater::*_impl`. The `#[tauri::command]`
+/// glue (`__cmd__*`) must live in this module: wrappers generated inside the
+/// `updater` submodule are not visible to `generate_handler!` here.
+#[tauri::command]
+async fn set_update_policy(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, updater::UpdateRuntime>,
+    policy: String,
+) {
+    updater::set_update_policy_impl(&app, &runtime, &policy).await;
+}
+
+#[tauri::command]
+fn check_for_updates_now(app: tauri::AppHandle) -> Result<(), String> {
+    updater::check_for_updates_now_impl(app)
+}
+
+#[tauri::command]
+async fn download_update(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, updater::UpdateRuntime>,
+) -> Result<bool, String> {
+    updater::download_update_impl(&app, &runtime).await
+}
+
+#[tauri::command]
+fn apply_update(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, updater::UpdateRuntime>,
+) -> Result<bool, String> {
+    updater::apply_update_impl(&app, &runtime)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -203,10 +236,10 @@ pub fn run() {
             toggle_browser_picture_in_picture,
             clear_browsing_data,
             clear_incognito,
-            updater::set_update_policy,
-            updater::check_for_updates_now,
-            updater::download_update,
-            updater::apply_update,
+            set_update_policy,
+            check_for_updates_now,
+            download_update,
+            apply_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Neogara")
