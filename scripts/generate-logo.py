@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Draws the Neogara master logo (assets/app-logo.png): a minimalist white
-eye with a blood-red pupil, supersampled for clean edges.
+"""Draws the Neogara master logo (assets/app-logo.png): a filled white
+almond eye, slightly tilted, with a solid blood-red pupil.
 
-The iris is a concentric-gradient disc clipped to the inside of the eye
-ring, so it reads as a round pupil inside the almond outline at any size.
-Run this, then scripts/generate-icons.py to rebuild every icon/favicon.
+Geometry is defined in a 48-unit box — the same system as
+assets/mark.svg and LogoMark in src/components/Logo.tsx: the almond
+spans x=4..44 (44 units wide, so the pupil is ~4px across at a 16px
+icon), the pupil is a solid #ef263b disc of radius 6.5 at the center,
+and the whole mark is tilted -8 degrees. The background stays
+transparent; scripts/generate-icons.py puts the art on the black
+rounded substrate. Supersampled for clean edges.
+
+Run this, then scripts/generate-icons.py to rebuild every icon.
 """
 
+import math
 import pathlib
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageDraw
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "assets" / "app-logo.png"
@@ -17,10 +24,10 @@ SIZE = 1760
 SS = 3  # supersampling factor
 S = SIZE * SS
 CX = CY = S // 2
-
-
-def sc(value):
-    return value * SS
+UNIT = S / 48.0
+TILT = math.radians(-8)
+EYE_WHITE = (250, 246, 246, 255)
+PUPIL_RED = (0xEF, 0x26, 0x3B, 255)  # #ef263b
 
 
 def cubic(p0, p1, p2, p3, n=160):
@@ -34,52 +41,28 @@ def cubic(p0, p1, p2, p3, n=160):
     return points
 
 
-def almond(x_inset_frac, y_scale):
-    """Almond polygon scaled toward the center."""
-    half_w = sc(645)
-    half_h = sc(345) * y_scale
-    left = (CX - half_w * (1 - x_inset_frac), CY)
-    right = (CX + half_w * (1 - x_inset_frac), CY)
-    upper = cubic(left, (CX - sc(320), CY - half_h), (CX + sc(320), CY - half_h), right)
-    lower = cubic(right, (CX + sc(320), CY + half_h), (CX - sc(320), CY + half_h), left)
-    return upper + lower[1:-1]
+def pt(x, y):
+    """48-unit box coordinates -> supersampled pixels, tilted -8 degrees
+    around the center so the mark keeps its slight lean."""
+    dx = (x - 24) * UNIT
+    dy = (y - 24) * UNIT
+    rx = dx * math.cos(TILT) - dy * math.sin(TILT)
+    ry = dx * math.sin(TILT) + dy * math.cos(TILT)
+    return (CX + rx, CY + ry)
 
 
 def draw_logo():
-    # Iris: concentric blood-red gradient disc + deep pupil core.
-    iris = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(iris)
-    radius = sc(208)
-    for i in range(60, 0, -1):
-        t = i / 60.0  # 1 at the rim, 0 at the center
-        red = int(0xC5 + (0xFF - 0xC5) * t)
-        green = int(0x0E + (0x1F - 0x0E) * t)
-        blue = int(0x1E + (0x2B - 0x1E) * t)
-        rad = radius * t
-        draw.ellipse([CX - rad, CY - rad, CX + rad, CY + rad], fill=(red, green, blue, 255))
-    pupil_r = sc(92)
-    draw.ellipse([CX - pupil_r, CY - pupil_r, CX + pupil_r, CY + pupil_r], fill=(66, 5, 11, 255))
-
-    # Clip the iris to the inside of the eye ring.
-    clip = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(clip).polygon(almond(0.045, 0.805), fill=255)
-    base = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    base.paste(iris, (0, 0), clip)
-
-    # White eye ring: outer almond minus inner almond.
-    hole = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(hole).polygon(almond(0.045, 0.805), fill=255)
-    outer = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(outer).polygon(almond(0.0, 1.0), fill=255)
-    ring = Image.new("RGBA", (S, S), (246, 241, 241, 255))
-    ring.putalpha(ImageChops.subtract(outer, hole))
-    base.alpha_composite(ring)
-
-    # Specular highlight.
-    hx, hy, hr = CX + sc(80), CY - sc(80), sc(34)
-    ImageDraw.Draw(base).ellipse([hx - hr, hy - hr, hx + hr, hy + hr], fill=(255, 255, 255, 235))
-
-    return base.resize((SIZE, SIZE), Image.LANCZOS)
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # Filled almond: two curves meeting at x=4 and x=44.
+    left, right = pt(4, 24), pt(44, 24)
+    upper = cubic(left, pt(12, 9), pt(36, 9), right)
+    lower = cubic(right, pt(36, 39), pt(12, 39), left)
+    draw.polygon(upper + lower[1:-1], fill=EYE_WHITE)
+    # Solid pupil (rotation-invariant, so no tilt math needed).
+    r = 6.5 * UNIT
+    draw.ellipse([CX - r, CY - r, CX + r, CY + r], fill=PUPIL_RED)
+    return img.resize((SIZE, SIZE), Image.LANCZOS)
 
 
 if __name__ == "__main__":

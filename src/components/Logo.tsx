@@ -1,20 +1,17 @@
 /**
- * Neogara brand mark: a minimalist eye with a blood-red pupil.
- * The eye outline follows currentColor so it adapts to the theme;
- * the pupil stays blood-red in every theme (brand constant).
+ * Neogara brand mark: a filled almond eye, slightly tilted, with a
+ * solid blood-red pupil. Geometry (48-unit box, outer span 44, pupil
+ * radius 6.5) mirrors assets/mark.svg and scripts/generate-logo.py.
+ * The almond follows currentColor so it adapts to the theme; the
+ * pupil stays blood-red in every theme (brand constant).
  */
 export function LogoMark({ className = '' }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
-      <path
-        d="M4 24C11 11 37 11 44 24C37 37 11 37 4 24Z"
-        stroke="currentColor"
-        strokeWidth="2.6"
-        strokeLinejoin="round"
-      />
-      <circle cx="24" cy="24" r="7.5" fill="#e11d2e" />
-      <circle cx="24" cy="24" r="3.2" fill="#57060d" />
-      <circle cx="26.9" cy="21.1" r="1.6" fill="#ffffff" opacity="0.92" />
+      <g transform="rotate(-8 24 24)">
+        <path d="M4 24C12 9 36 9 44 24C36 39 12 39 4 24Z" fill="currentColor" />
+        <circle cx="24" cy="24" r="6.5" fill="#ef263b" />
+      </g>
     </svg>
   );
 }

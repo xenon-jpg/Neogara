@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <!-- Neogara mark: filled almond eye tilted -8 degrees, solid pupil
+       #ef263b (radius 6.5), outer span 44 units. The almond follows
+       currentColor; mirrors LogoMark in src/components/Logo.tsx and
+       scripts/generate-logo.py. -->
+  <g transform="rotate(-8 24 24)">
+    <path d="M4 24C12 9 36 9 44 24C36 39 12 39 4 24Z" fill="currentColor"/>
+    <circle cx="24" cy="24" r="6.5" fill="#ef263b"/>
+  </g>
+</svg>

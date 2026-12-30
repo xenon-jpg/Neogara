@@ -74,6 +74,34 @@ describe('themeCssVariables', () => {
   it('ignores malformed stored colors instead of emitting broken CSS', () => {
     expect(themeCssVariables({ accentColor: 'red', surfaceColor: 'url(x)' }, 'dark')).toEqual({});
   });
+
+  it('keeps secondary text readable on a boundary custom surface', () => {
+    // #5c5c68 is inside the dark range, so safeSurface passes it
+    // through — but the default muted palette fails against the
+    // lighter field surfaces derived from it.
+    const vars = themeCssVariables({ accentColor: '', surfaceColor: '#5c5c68' }, 'dark');
+    expect(vars['--muted']).toBeDefined();
+    for (const surface of [vars['--bg'], vars['--panel-raised'], vars['--field-hover']]) {
+      expect(contrastRatio(vars['--muted'], surface)).toBeGreaterThanOrEqual(4.5);
+    }
+    // The chosen surface itself is left untouched.
+    expect(vars['--bg']).toBe('#5c5c68');
+  });
+
+  it('keeps secondary text readable on a boundary light surface', () => {
+    const vars = themeCssVariables({ accentColor: '', surfaceColor: '#d5ccd0' }, 'light');
+    expect(vars['--muted']).toBeDefined();
+    for (const surface of [vars['--bg'], vars['--panel'], vars['--field-hover']]) {
+      expect(contrastRatio(vars['--muted'], surface)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(vars['--bg']).toBe('#d5ccd0');
+  });
+
+  it('guards a custom accent against the worst panel surface, not just the base', () => {
+    const vars = themeCssVariables({ accentColor: '#8a93a3', surfaceColor: '#5c5c68' }, 'dark');
+    expect(contrastRatio(vars['--accent'], vars['--bg'])).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(vars['--accent'], vars['--field-hover'])).toBeGreaterThanOrEqual(4.5);
+  });
 });
 
 describe('theme presets', () => {

@@ -36,6 +36,18 @@ export const MODE_ACCENT_DEFAULTS: Record<ResolvedTheme, string> = {
   light: '#c1121f',
 };
 
+/** Built-in text palette per mode; mirrors styles.css. */
+const MODE_TEXT_DEFAULTS: Record<ResolvedTheme, { text: string; textSoft: string; muted: string }> = {
+  dark: { text: '#f6f1f1', textSoft: '#cfc8c8', muted: '#9a9294' },
+  light: { text: '#211a1c', textSoft: '#554c4e', muted: '#6f6669' },
+};
+
+/** Built-in surface stack per mode (bg -> field-hover); mirrors styles.css. */
+const MODE_SURFACE_STACK: Record<ResolvedTheme, string[]> = {
+  dark: ['#0a0a0d', '#121218', '#17171f', '#15151a', '#1c1c24'],
+  light: ['#f6f4f5', '#ffffff', '#f3f0f1', '#ffffff', '#efecee'],
+};
+
 type Rgb = { r: number; g: number; b: number };
 
 /** Normalizes '#rgb'/'#rrggbb' input to lowercase '#rrggbb'; null when invalid. */
@@ -160,11 +172,30 @@ function rgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+// Surfaces that text and accents can be painted on, derived from the
+// emitted variables so custom stacks are guarded exactly as rendered.
+function textSurfaces(vars: Record<string, string>): string[] {
+  return [vars['--bg'], vars['--panel'], vars['--panel-raised'], vars['--field'], vars['--field-hover']];
+}
+
+// Contrast adjustment is monotonic (lighten on dark surfaces, darken
+// on light ones), so guarding sequentially against every surface
+// yields a color that passes on all of them — including the worst
+// case, which is lighter than the base in dark mode and darker in
+// light mode. Guarding only the base lets boundary surfaces produce
+// unreadable text.
+function guardOnSurfaces(color: string, surfaces: string[]): string {
+  return surfaces.reduce((current, surface) => ensureContrast(current, surface, 4.5), color);
+}
+
 /**
  * Derives the CSS custom properties for the user's custom colors.
  * Returns an empty record when both colors are built-in defaults, so
- * the stylesheet palettes apply untouched. Accent colors are
- * contrast-guarded against the effective surface (WCAG ≥ 4.5).
+ * the stylesheet palettes apply untouched. Accent and secondary text
+ * colors are contrast-guarded against every surface they can sit on
+ * — the worst-case field/panel surface, not just the base (WCAG ≥ 4.5).
+ * Only derived variables are adjusted; the stored source colors and
+ * the chosen surface itself are left as the user picked them.
  */
 export function themeCssVariables(
   settings: Pick<Settings, 'accentColor' | 'surfaceColor'>,
@@ -199,10 +230,25 @@ export function themeCssVariables(
       vars['--border'] = mixHex(base, '#000000', 0.11);
       vars['--border-soft'] = 'rgba(24, 18, 20, 0.08)';
     }
+
+    // Secondary text must stay readable on the chosen surface stack:
+    // a boundary-luminance surface can otherwise make the default
+    // muted palette fail even though the surface itself is in range.
+    // The user's source surface color is never rewritten — only the
+    // derived text variables are adjusted, and only when needed.
+    const surfaces = textSurfaces(vars);
+    const textDefaults = MODE_TEXT_DEFAULTS[mode];
+    const guardedText = guardOnSurfaces(textDefaults.text, surfaces);
+    if (guardedText !== textDefaults.text) vars['--text'] = guardedText;
+    const guardedSoft = guardOnSurfaces(textDefaults.textSoft, surfaces);
+    if (guardedSoft !== textDefaults.textSoft) vars['--text-soft'] = guardedSoft;
+    const guardedMuted = guardOnSurfaces(textDefaults.muted, surfaces);
+    if (guardedMuted !== textDefaults.muted) vars['--muted'] = guardedMuted;
   }
 
   if (accentInput) {
-    const accent = ensureContrast(accentInput, base, 4.5);
+    const surfaces = surfaceInput ? textSurfaces(vars) : MODE_SURFACE_STACK[mode];
+    const accent = guardOnSurfaces(accentInput, surfaces);
     const strongBase = mixHex(accent, '#000000', 0.16);
     vars['--accent'] = accent;
     vars['--accent-strong'] = ensureContrast(strongBase, '#ffffff', 4.5);
