@@ -65,10 +65,34 @@ export interface ExtensionActionResult {
   needsConfirmation?: boolean;
 }
 
-/** A downloaded app update ready to install (shown only as a menu indicator). */
-export interface UpdateInfo {
+/** Firefox-style update behaviour: auto-download, ask first, or manual only. */
+export type UpdatePolicy = 'auto' | 'ask' | 'manual';
+
+/**
+ * Live state of the desktop updater, broadcast by both shells
+ * (Electron `update:state`, Tauri `update://state`).
+ */
+export type UpdateState =
+  | { status: 'checking' }
+  | { status: 'available'; version: string; downloaded: false }
+  | { status: 'downloading'; version: string; percent: number }
+  | { status: 'downloaded'; version: string; downloaded: true }
+  | { status: 'uptodate' }
+  | { status: 'error'; message: string };
+
+/** One installed version recorded for Settings → О программе → История. */
+export interface UpdateHistoryEntry {
   version: string;
-  downloaded: boolean;
+  /** Epoch milliseconds when this version was first launched. */
+  at: number;
+}
+
+/** One finished update check recorded for the About journal. */
+export interface UpdateCheckLogEntry {
+  /** Epoch milliseconds. */
+  at: number;
+  result: 'uptodate' | 'available' | 'downloaded' | 'error';
+  version?: string;
 }
 
 export interface HistoryEntry {
@@ -141,6 +165,8 @@ export interface Settings {
   downloadFolder: string;
   defaultPermissions: DefaultPermissionMap;
   shortcuts: ShortcutMap;
+  /** Update behaviour: auto-download, ask first, or manual checks only. */
+  updatePolicy: UpdatePolicy;
 }
 
 export interface ReaderBlock {

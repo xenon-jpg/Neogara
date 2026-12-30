@@ -10,13 +10,15 @@ import type {
   NeogaraZoomWheelEvent,
   NeogaraViewId,
   PictureInPictureResult,
+  UpdatePolicy,
+  UpdateState,
 } from '../types';
 
 type TauriWindow = Window & {
   __TAURI_INTERNALS__?: unknown;
 };
 
-type NativeEventName = 'tab' | 'openWindow' | 'download' | 'zoomWheel' | 'pictureInPicture';
+type NativeEventName = 'tab' | 'openWindow' | 'download' | 'zoomWheel' | 'pictureInPicture' | 'update';
 type Subscriber = (payload: any) => void;
 
 /** Tauri exposes its internals before the React application is loaded. */
@@ -47,6 +49,7 @@ export function createTauriBridge(): NonNullable<Window['neogara']> {
         listen<NeogaraDownloadEvent>('neogara:download', (event) => emitToSubscribers('download', event.payload)),
         listen<NeogaraZoomWheelEvent>('neogara:zoom-wheel', (event) => emitToSubscribers('zoomWheel', event.payload)),
         listen<NeogaraPictureInPictureEvent>('neogara:pip-state', (event) => emitToSubscribers('pictureInPicture', event.payload)),
+        listen<UpdateState>('update://state', (event) => emitToSubscribers('update', event.payload)),
       ]).then(() => undefined);
     }
     return listenersPromise;
@@ -133,6 +136,13 @@ export function createTauriBridge(): NonNullable<Window['neogara']> {
     onDownload: (callback) => subscribe<NeogaraDownloadEvent>('download', callback),
     onZoomWheel: (callback) => subscribe<NeogaraZoomWheelEvent>('zoomWheel', callback),
     onPictureInPicture: (callback) => subscribe<NeogaraPictureInPictureEvent>('pictureInPicture', callback),
+    onUpdateState: (callback) => subscribe<UpdateState>('update', callback),
+    // Legacy alias kept for parity with the Electron preload bridge.
+    onUpdateAvailable: (callback) => subscribe<UpdateState>('update', callback),
+    setUpdatePolicy: (policy: UpdatePolicy) => invoke('set_update_policy', { policy }),
+    checkForUpdatesNow: () => invoke<void>('check_for_updates_now'),
+    downloadUpdate: () => invoke<boolean>('download_update'),
+    applyUpdate: () => invoke<boolean>('apply_update'),
     // Tauri's high-level permission hook is synchronous. It can honour saved
     // allow/deny choices but cannot await a React confirmation dialog, so the
     // Electron-only asynchronous permission bridge is deliberately omitted.

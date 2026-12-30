@@ -203,9 +203,22 @@ pub fn run() {
             toggle_browser_picture_in_picture,
             clear_browsing_data,
             clear_incognito,
+            updater::set_update_policy,
+            updater::check_for_updates_now,
+            updater::download_update,
+            updater::apply_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Neogara");
+        .build(tauri::generate_context!())
+        .expect("error while building Neogara")
+        // Install-on-quit parity with the Electron shell: a downloaded update
+        // is applied while the app exits instead of mid-session.
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if updater::install_pending_on_exit(app_handle) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

@@ -41,11 +41,20 @@ contextBridge.exposeInMainWorld('neogara', {
     ipcRenderer.on('extensions:changed', listener);
     return () => ipcRenderer.removeListener('extensions:changed', listener);
   },
-  onUpdateAvailable: (callback) => {
-    const listener = (_event, info) => callback(info);
+  onUpdateState: (callback) => {
+    const listener = (_event, state) => callback(state);
     ipcRenderer.on('update:state', listener);
     return () => ipcRenderer.removeListener('update:state', listener);
   },
+  // Legacy alias kept for any older renderer build sharing this preload.
+  onUpdateAvailable: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('update:state', listener);
+    return () => ipcRenderer.removeListener('update:state', listener);
+  },
+  setUpdatePolicy: (policy) => ipcRenderer.invoke('update:set-policy', policy),
+  checkForUpdatesNow: () => ipcRenderer.invoke('update:check-now'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
   applyUpdate: () => ipcRenderer.invoke('update:apply'),
   onOpenWindow: (callback) => {
     const listener = (_event, payload) => callback(payload);

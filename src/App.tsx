@@ -28,6 +28,7 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
+import packageJson from '../package.json';
 import StartPage from './components/StartPage';
 import { BookmarksPanel, DownloadsPanel, HistoryPanel, SettingsPanel } from './components/Panels';
 import PermissionsPanel from './components/PermissionsPanel';
@@ -85,7 +86,9 @@ import type {
   SitePermissionKey,
   SitePermissionMap,
   Tab,
-  UpdateInfo,
+  UpdateCheckLogEntry,
+  UpdateHistoryEntry,
+  UpdateState,
   TabGroup,
 } from './types';
 
@@ -104,6 +107,82 @@ function nativeWebviewKind(): NativeWebviewKind | null {
 
 function isDesktop(): boolean {
   return nativeWebviewKind() !== null;
+}
+
+const LAST_SEEN_VERSION_KEY = 'neogara:lastSeenVersion';
+const UPDATE_HISTORY_KEY = 'neogara:updateHistory';
+const UPDATE_CHECK_LOG_KEY = 'neogara:updateCheckLog';
+const UPDATE_SNOOZE_KEY = 'neogara:updateSnooze';
+
+interface UpdateSnooze {
+  version: string;
+  until: number;
+}
+
+function loadUpdateHistory(): UpdateHistoryEntry[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(UPDATE_HISTORY_KEY) || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry): entry is UpdateHistoryEntry => Boolean(entry) && typeof (entry as UpdateHistoryEntry).version === 'string' && typeof (entry as UpdateHistoryEntry).at === 'number')
+      .slice(0, 20);
+  } catch {
+    // Storage can be unavailable (private mode); history is best-effort.
+    return [];
+  }
+}
+
+function saveUpdateHistory(entries: UpdateHistoryEntry[]): void {
+  try {
+    localStorage.setItem(UPDATE_HISTORY_KEY, JSON.stringify(entries));
+  } catch {
+    // Best-effort persistence, see loadUpdateHistory.
+  }
+}
+
+function loadUpdateCheckLog(): UpdateCheckLogEntry[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(UPDATE_CHECK_LOG_KEY) || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry): entry is UpdateCheckLogEntry => {
+        if (!entry || typeof entry !== 'object') return false;
+        const candidate = entry as UpdateCheckLogEntry;
+        return typeof candidate.at === 'number' && ['uptodate', 'available', 'downloaded', 'error'].includes(candidate.result);
+      })
+      .slice(0, 10);
+  } catch {
+    // Storage can be unavailable (private mode); the journal is best-effort.
+    return [];
+  }
+}
+
+function saveUpdateCheckLog(entries: UpdateCheckLogEntry[]): void {
+  try {
+    localStorage.setItem(UPDATE_CHECK_LOG_KEY, JSON.stringify(entries));
+  } catch {
+    // Best-effort persistence, see loadUpdateCheckLog.
+  }
+}
+
+function loadUpdateSnooze(): UpdateSnooze | null {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(UPDATE_SNOOZE_KEY) || 'null');
+    if (!parsed || typeof parsed !== 'object') return null;
+    const candidate = parsed as UpdateSnooze;
+    return typeof candidate.version === 'string' && typeof candidate.until === 'number' ? candidate : null;
+  } catch {
+    // Storage can be unavailable (private mode); snooze is best-effort.
+    return null;
+  }
+}
+
+function saveUpdateSnooze(snooze: UpdateSnooze): void {
+  try {
+    localStorage.setItem(UPDATE_SNOOZE_KEY, JSON.stringify(snooze));
+  } catch {
+    // Best-effort persistence, see loadUpdateSnooze.
+  }
 }
 
 function isSettingsTab(tab: Tab | undefined): boolean {
@@ -760,7 +839,12 @@ export default function App() {
   const [readerContent, setReaderContent] = useState<ReaderContent | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuView, setMenuView] = useState<'main' | 'extensions'>('main');
-  const [readyUpdateVersion, setReadyUpdateVersion] = useState<string | null>(null);
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [updateHistory, setUpdateHistory] = useState<UpdateHistoryEntry[]>(loadUpdateHistory);
+  const [updateCheckLog, setUpdateCheckLog] = useState<UpdateCheckLogEntry[]>(loadUpdateCheckLog);
+  const [updateSnooze, setUpdateSnooze] = useState<UpdateSnooze | null>(loadUpdateSnooze);
+  const lastLoggedUpdateRef = useRef('');
+  const announcedVersionRef = useRef(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const closeBrowserMenu = useCallback(() => {
     setMenuOpen(false);
@@ -785,19 +869,74 @@ export default function App() {
     first?.focus();
   }, [menuOpen, menuView]);
 
-  // Silent-update indicator: the desktop updater reports only a finished
-  // download. The UI shows a dot on the menu button — never a banner.
-  useEffect(() => {
-    const bridge = window.neogara;
-    if (!bridge?.onUpdateAvailable) return;
-    return bridge.onUpdateAvailable((info) => {
-      if (info?.downloaded) setReadyUpdateVersion(info.version || '');
+  // Desktop updater state machine (both shells): checking -> available ->
+  // downloading -> downloaded, or uptodate/error. The UI stays quiet: a dot
+  // on the menu button, a menu item, and a snoozable banner (Firefox-style).
+  const recordUpdateCheck = useCallback((state: UpdateState) => {
+    if (state.status !== 'uptodate' && state.status !== 'available' && state.status !== 'downloaded' && state.status !== 'error') return;
+    const entry: UpdateCheckLogEntry = {
+      at: Date.now(),
+      result: state.status,
+      ...((state.status === 'available' || state.status === 'downloaded') ? { version: state.version } : {}),
+    };
+    setUpdateCheckLog((current) => {
+      const next = [entry, ...current].slice(0, 10);
+      saveUpdateCheckLog(next);
+      return next;
     });
   }, []);
+
+  useEffect(() => {
+    const bridge = window.neogara;
+    const subscribe = bridge?.onUpdateState ?? bridge?.onUpdateAvailable;
+    if (!subscribe) return;
+    return subscribe((state) => {
+      if (!state) return;
+      setUpdateState(state);
+      if (state.status === 'checking') {
+        lastLoggedUpdateRef.current = '';
+        return;
+      }
+      if (state.status === 'uptodate' || state.status === 'available' || state.status === 'downloaded' || state.status === 'error') {
+        const version = state.status === 'available' || state.status === 'downloaded' ? state.version : '';
+        const key = `${state.status}:${version}`;
+        if (lastLoggedUpdateRef.current !== key) {
+          lastLoggedUpdateRef.current = key;
+          recordUpdateCheck(state);
+        }
+      }
+    });
+  }, [recordUpdateCheck]);
+
+  // Keep the native updater policy (auto/ask/manual) in sync with the
+  // setting; running on mount also pushes the persisted policy before the
+  // first scheduled native check.
+  useEffect(() => {
+    void window.neogara?.setUpdatePolicy?.(settings.updatePolicy).catch(() => undefined);
+  }, [settings.updatePolicy]);
 
   const applyReadyUpdate = useCallback(() => {
     void window.neogara?.applyUpdate?.().catch(() => undefined);
   }, []);
+  const checkForUpdatesNow = useCallback(() => {
+    void window.neogara?.checkForUpdatesNow?.().catch(() => undefined);
+  }, []);
+  const downloadReadyUpdate = useCallback(() => {
+    void window.neogara?.downloadUpdate?.().catch(() => undefined);
+  }, []);
+  const snoozeUpdate = useCallback((version: string) => {
+    const snooze: UpdateSnooze = { version, until: Date.now() + 24 * 60 * 60 * 1000 };
+    setUpdateSnooze(snooze);
+    saveUpdateSnooze(snooze);
+  }, []);
+
+  const downloadedUpdateVersion = updateState?.status === 'downloaded' ? updateState.version : null;
+  const availableUpdateVersion = updateState?.status === 'available' ? updateState.version : null;
+  const downloadingUpdate = updateState?.status === 'downloading' ? updateState : null;
+  const updateBannerVersion = downloadedUpdateVersion ?? availableUpdateVersion ?? downloadingUpdate?.version ?? null;
+  const updateBannerSnoozed = Boolean(
+    updateBannerVersion && updateSnooze && updateSnooze.version === updateBannerVersion && updateSnooze.until > Date.now(),
+  );
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -994,6 +1133,45 @@ export default function App() {
     setReaderLoading(false);
     if (url) recordVisit(url, hostname(url), incognito);
   }, [activeTab?.incognito, groupFilter, recordVisit]);
+
+  // First launch of a new version (Firefox-style "What's New"): record the
+  // installed version in the update history and open its release notes once.
+  // A fresh install only establishes the baseline, and non-desktop builds
+  // never pop a tab open.
+  useEffect(() => {
+    if (announcedVersionRef.current) return;
+    announcedVersionRef.current = true;
+    const current = packageJson.version;
+    let seen: string | null = null;
+    try {
+      seen = localStorage.getItem(LAST_SEEN_VERSION_KEY);
+    } catch {
+      // Storage unavailable: skip the announcement entirely.
+      return;
+    }
+    if (!seen || seen === current) {
+      try {
+        localStorage.setItem(LAST_SEEN_VERSION_KEY, current);
+      } catch {
+        // Best-effort; the baseline is simply re-established next launch.
+      }
+      return;
+    }
+    try {
+      localStorage.setItem(LAST_SEEN_VERSION_KEY, current);
+    } catch {
+      // Best-effort; the announcement may repeat on the next launch.
+    }
+    const entry: UpdateHistoryEntry = { version: current, at: Date.now() };
+    setUpdateHistory((previous) => {
+      const next = [entry, ...previous.filter((item) => item.version !== current)].slice(0, 20);
+      saveUpdateHistory(next);
+      return next;
+    });
+    if (window.neogara) {
+      openNewTab(`https://github.com/xenon-jpg/Neogara/releases/tag/v${current}`);
+    }
+  }, [openNewTab]);
 
   const openSettings = useCallback(() => {
     const existing = tabs.find((tab) => isSettingsTab(tab) && !tab.incognito);
@@ -1949,10 +2127,10 @@ export default function App() {
               <button
                 type="button"
                 ref={menuButtonRef}
-                className={`icon-button browser-menu-button${menuOpen ? ' active' : ''}${readyUpdateVersion !== null ? ' has-update' : ''}`}
+                className={`icon-button browser-menu-button${menuOpen ? ' active' : ''}${downloadedUpdateVersion !== null || availableUpdateVersion !== null ? ' has-update' : ''}`}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                aria-label={readyUpdateVersion !== null ? 'Меню (обновление готово)' : 'Меню'}
+                aria-label={downloadedUpdateVersion !== null ? 'Меню (обновление готово)' : availableUpdateVersion !== null ? 'Меню (доступно обновление)' : downloadingUpdate ? 'Меню (загружается обновление)' : 'Меню'}
                 title="Меню"
                 onClick={toggleBrowserMenu}
               >
@@ -1980,16 +2158,38 @@ export default function App() {
                       </>
                     ) : (
                       <>
-                        {readyUpdateVersion !== null && (
+                        {(downloadedUpdateVersion !== null || availableUpdateVersion !== null || downloadingUpdate) && (
                           <>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="browser-menu-item browser-menu-update"
-                              onClick={() => { applyReadyUpdate(); closeBrowserMenu(); }}
-                            >
-                              <RotateCw size={16} />{`Обновление${readyUpdateVersion ? ` ${readyUpdateVersion}` : ''} готово`}<span className="menu-item-hint">при закрытии</span>
-                            </button>
+                            {downloadedUpdateVersion !== null && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="browser-menu-item browser-menu-update"
+                                onClick={() => { applyReadyUpdate(); closeBrowserMenu(); }}
+                              >
+                                <RotateCw size={16} />Перезапустить для обновления<span className="menu-item-hint">{downloadedUpdateVersion}</span>
+                              </button>
+                            )}
+                            {availableUpdateVersion !== null && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="browser-menu-item browser-menu-update"
+                                onClick={() => { downloadReadyUpdate(); closeBrowserMenu(); }}
+                              >
+                                <RotateCw size={16} />{`Обновление ${availableUpdateVersion} доступно`}<span className="menu-item-hint">загрузить</span>
+                              </button>
+                            )}
+                            {downloadingUpdate && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="browser-menu-item browser-menu-update"
+                                disabled
+                              >
+                                <RotateCw size={16} />{`Загрузка обновления… ${downloadingUpdate.percent}%`}
+                              </button>
+                            )}
                             <div className="browser-menu-divider" role="separator" />
                           </>
                         )}
@@ -2076,6 +2276,31 @@ export default function App() {
           </div>
         )}
       </header>
+      {updateBannerVersion && !updateBannerSnoozed && (
+        <div className="update-banner" role="region" aria-label="Обновление Neogara">
+          <RotateCw size={16} aria-hidden="true" />
+          <span className="update-banner-text">
+            {downloadedUpdateVersion
+              ? `Обновление ${downloadedUpdateVersion} готово к установке`
+              : downloadingUpdate
+                ? `Загрузка обновления ${downloadingUpdate.version}… ${downloadingUpdate.percent}%`
+                : `Доступно обновление ${availableUpdateVersion}`}
+          </span>
+          {downloadingUpdate && (
+            <span className="update-banner-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={downloadingUpdate.percent} aria-label="Прогресс загрузки обновления">
+              <span style={{ width: `${downloadingUpdate.percent}%` }} />
+            </span>
+          )}
+          {downloadedUpdateVersion && (
+            <button type="button" className="update-banner-button" onClick={applyReadyUpdate}>Перезапустить</button>
+          )}
+          {!downloadedUpdateVersion && !downloadingUpdate && availableUpdateVersion && (
+            <button type="button" className="update-banner-button" onClick={downloadReadyUpdate}>Загрузить</button>
+          )}
+          <button type="button" className="update-banner-later" onClick={() => snoozeUpdate(updateBannerVersion)}>Позже</button>
+        </div>
+      )}
+
 
       <div className="browser-content">
         {tabs.map((tab) => {
@@ -2151,6 +2376,12 @@ export default function App() {
               desktop={isDesktop()}
               nativeKind={nativeKind}
               adBlockerSupported={nativeKind === 'electron'}
+              updateState={updateState}
+              updateHistory={updateHistory}
+              updateCheckLog={updateCheckLog}
+              onCheckForUpdates={checkForUpdatesNow}
+              onDownloadUpdate={downloadReadyUpdate}
+              onApplyUpdate={applyReadyUpdate}
             />
           </section>
         )}

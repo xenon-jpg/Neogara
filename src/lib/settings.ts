@@ -25,7 +25,12 @@ export const DEFAULT_SETTINGS: Settings = {
   downloadFolder: '',
   defaultPermissions: { ...DEFAULT_PERMISSION_DEFAULTS },
   shortcuts: { ...DEFAULT_SHORTCUTS },
+  updatePolicy: 'auto',
 };
+
+function updatePolicySetting(value: unknown): Settings['updatePolicy'] {
+  return value === 'ask' || value === 'manual' ? value : DEFAULT_SETTINGS.updatePolicy;
+}
 
 export function createDefaultSettings(): Settings {
   return {
@@ -93,5 +98,6 @@ export function normalizeSettings(value: unknown): Settings {
     downloadFolder: typeof stored.downloadFolder === 'string' ? stored.downloadFolder.slice(0, 4096) : '',
     defaultPermissions: normalizePermissionDefaults(stored.defaultPermissions),
     shortcuts: normalizeShortcutMap(stored.shortcuts),
+    updatePolicy: updatePolicySetting(stored.updatePolicy),
   };
 }

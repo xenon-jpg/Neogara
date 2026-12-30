@@ -20,7 +20,9 @@ import {
   Play,
   Plus,
   Puzzle,
+  RefreshCw,
   RotateCcw,
+  RotateCw,
   Search,
   ShieldCheck,
   Square,
@@ -43,6 +45,9 @@ import type {
   Settings,
   ShortcutAction,
   ShortcutMap,
+  UpdateCheckLogEntry,
+  UpdateHistoryEntry,
+  UpdateState,
 } from '../types';
 
 interface PanelHeaderProps {
@@ -494,7 +499,31 @@ interface SettingsPanelProps {
   nativeKind?: 'electron' | 'tauri' | null;
   /** Tauri does not expose Electron's external-request Ghostery hook. */
   adBlockerSupported?: boolean;
+  updateState?: UpdateState | null;
+  updateHistory?: UpdateHistoryEntry[];
+  updateCheckLog?: UpdateCheckLogEntry[];
+  onCheckForUpdates?: () => void;
+  onDownloadUpdate?: () => void;
+  onApplyUpdate?: () => void;
   defaultTab?: SettingsTab;
+}
+
+const UPDATE_DATE_FORMATTER = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+function formatUpdateWhen(at: number): string {
+  return UPDATE_DATE_FORMATTER.format(new Date(at));
+}
+
+function updateCheckResultLabel(entry: UpdateCheckLogEntry): string {
+  if (entry.result === 'available') return entry.version ? `доступно обновление ${entry.version}` : 'доступно обновление';
+  if (entry.result === 'downloaded') return entry.version ? `загружено обновление ${entry.version}` : 'загружено обновление';
+  if (entry.result === 'error') return 'ошибка проверки';
+  return 'актуальная версия';
 }
 
 function SettingsPanelInner({
@@ -514,6 +543,12 @@ function SettingsPanelInner({
   desktop,
   nativeKind,
   adBlockerSupported,
+  updateState,
+  updateHistory = [],
+  updateCheckLog = [],
+  onCheckForUpdates,
+  onDownloadUpdate,
+  onApplyUpdate,
   defaultTab = 'general',
 }: SettingsPanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(defaultTab);
@@ -539,6 +574,26 @@ function SettingsPanelInner({
     system: <Monitor size={17} />,
   };
   const colorMode = settings.theme === 'light' ? 'light' : 'dark';
+  const updateChecking = updateState?.status === 'checking';
+  const updateAvailableVersion = updateState?.status === 'available' ? updateState.version : null;
+  const updateDownloadedVersion = updateState?.status === 'downloaded' ? updateState.version : null;
+  const updateDownloading = updateState?.status === 'downloading' ? updateState : null;
+  const updateStatusText =
+    updateState?.status === 'checking'
+      ? 'Проверяем обновления…'
+      : updateState?.status === 'available'
+        ? `Доступно обновление ${updateState.version}. Оно загрузится только после вашего подтверждения.`
+        : updateState?.status === 'downloading'
+          ? `Загружаем обновление ${updateState.version}… ${updateState.percent}%`
+          : updateState?.status === 'downloaded'
+            ? `Обновление ${updateState.version} загружено: установится при закрытии или сразу после перезапуска.`
+            : updateState?.status === 'error'
+              ? 'Не удалось проверить обновления. Сеть или сервер недоступны — попробуйте позже.'
+              : updateState?.status === 'uptodate'
+                ? 'Вы используете последнюю версию Neogara.'
+                : settings.updatePolicy === 'manual'
+                  ? 'Автоматическая проверка выключена: проверяйте обновления кнопкой ниже.'
+                  : 'Нажмите «Проверить сейчас», чтобы проверить обновления.';
   return (
     <div className="settings-body settings-layout">
       <nav className="settings-nav" aria-label="Разделы настроек">
@@ -651,6 +706,58 @@ function SettingsPanelInner({
           <SettingsGroup title="Горячие клавиши" description="Нажми на комбинацию, чтобы изменить её">
             <div className="shortcut-list">{SHORTCUT_ACTIONS.map((action) => <ShortcutEditor key={action} action={action} value={shortcuts[action]} shortcuts={shortcuts} onChange={(value) => onChange({ ...settings, shortcuts: { ...shortcuts, [action]: value } })} />)}</div>
             <div className="settings-actions shortcut-reset"><button type="button" className="secondary-button" onClick={() => onChange({ ...settings, shortcuts: { ...DEFAULT_SHORTCUTS } })}><RotateCcw size={14} /> Сбросить все горячие клавиши</button></div>
+          </SettingsGroup>
+          <SettingsGroup title="Обновления" description="Проверка, загрузка и установка новых версий Neogara">
+            <div className="update-policy" role="radiogroup" aria-label="Режим обновлений">
+              <label className="update-policy-option">
+                <input type="radio" name="neogara-update-policy" checked={settings.updatePolicy === 'auto'} onChange={() => onChange({ ...settings, updatePolicy: 'auto' })} />
+                <span><strong>Автоматически</strong><small>Загружать в фоне и устанавливать при закрытии</small></span>
+              </label>
+              <label className="update-policy-option">
+                <input type="radio" name="neogara-update-policy" checked={settings.updatePolicy === 'ask'} onChange={() => onChange({ ...settings, updatePolicy: 'ask' })} />
+                <span><strong>Спрашивать перед загрузкой</strong><small>Проверять автоматически, но загружать после подтверждения</small></span>
+              </label>
+              <label className="update-policy-option">
+                <input type="radio" name="neogara-update-policy" checked={settings.updatePolicy === 'manual'} onChange={() => onChange({ ...settings, updatePolicy: 'manual' })} />
+                <span><strong>Только вручную</strong><small>Не проверять автоматически; проверка — кнопкой ниже</small></span>
+              </label>
+            </div>
+            {desktop ? <>
+              <p className="settings-note" role="status">{updateStatusText}</p>
+              {updateDownloading && (
+                <div className="update-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={updateDownloading.percent} aria-label="Прогресс загрузки обновления">
+                  <span style={{ width: `${updateDownloading.percent}%` }} />
+                </div>
+              )}
+              <div className="settings-actions">
+                <button type="button" className="secondary-button" onClick={onCheckForUpdates} disabled={updateChecking}><RefreshCw size={15} /> Проверить сейчас</button>
+                {updateAvailableVersion && <button type="button" className="primary-button" onClick={onDownloadUpdate}><Download size={15} /> Загрузить обновление</button>}
+                {updateDownloadedVersion && <button type="button" className="primary-button" onClick={onApplyUpdate}><RotateCw size={15} /> Перезапустить для обновления</button>}
+              </div>
+            </> : <p className="settings-note">Обновления доступны в desktop-версии Neogara.</p>}
+            <p className="settings-note">
+              <a className="update-whatsnew-link" href={`https://github.com/xenon-jpg/Neogara/releases/tag/v${packageJson.version}`} target="_blank" rel="noreferrer">Что нового в версии {packageJson.version}</a>
+            </p>
+            {updateHistory.length > 0 && (
+              <div className="update-history">
+                <strong>История обновлений</strong>
+                <ul>
+                  {updateHistory.slice(0, 5).map((entry) => (
+                    <li key={`${entry.version}-${entry.at}`}>v{entry.version} · {formatUpdateWhen(entry.at)}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {updateCheckLog.length > 0 && (
+              <div className="update-history">
+                <strong>Журнал проверок</strong>
+                <ul>
+                  {updateCheckLog.slice(0, 5).map((entry, index) => (
+                    <li key={`${entry.at}-${index}`}>{formatUpdateWhen(entry.at)} — {updateCheckResultLabel(entry)}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </SettingsGroup>
           <div className="settings-about"><img className="about-icon" src="icon.png" alt="" /><div><strong>Neogara</strong><span>Версия {packageJson.version}</span></div></div>
         </>}

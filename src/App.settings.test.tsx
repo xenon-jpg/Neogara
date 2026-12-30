@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { loadTabs } from './App';
 import { createDefaultSettings } from './lib/settings';
@@ -256,4 +256,40 @@ describe('App settings persistence and effects', () => {
     fireEvent.wheel(window, { ctrlKey: true, deltaY: 120 });
     await waitFor(() => expect(savedSettings().pageZoom).toBe(1));
   });
+  it('pushes the update policy to the desktop bridge when changed in settings', async () => {
+    const setUpdatePolicy = vi.fn(() => Promise.resolve(true));
+    window.neogara = {
+      setUpdatePolicy,
+      onUpdateState: vi.fn(() => () => undefined),
+    } as unknown as Window['neogara'];
+    render(<App />);
+    await waitFor(() => expect(setUpdatePolicy).toHaveBeenCalledWith('auto'));
+    fireEvent.click(screen.getByRole('button', { name: 'Меню' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Настройки/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'О браузере' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Спрашивать перед загрузкой/ }));
+    await waitFor(() => expect(setUpdatePolicy).toHaveBeenCalledWith('ask'));
+    expect(savedSettings().updatePolicy).toBe('ask');
+  });
+
+  it('shows the update banner and snoozes it', async () => {
+    let emitState: ((state: { status: string }) => void) | undefined;
+    window.neogara = {
+      onUpdateState: vi.fn((callback: (state: { status: string }) => void) => {
+        emitState = callback;
+        return () => undefined;
+      }),
+      applyUpdate: vi.fn(() => Promise.resolve(true)),
+    } as unknown as Window['neogara'];
+    render(<App />);
+    expect(emitState).toBeDefined();
+    act(() => emitState!({ status: 'downloaded', version: '9.9.9', downloaded: true } as { status: string }));
+    expect(screen.getByText(/готово к установке/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Позже' }));
+    await waitFor(() => expect(screen.queryByText(/готово к установке/)).toBeNull());
+    const snooze = JSON.parse(localStorage.getItem('neogara:updateSnooze') || 'null') as { version: string; until: number };
+    expect(snooze.version).toBe('9.9.9');
+    expect(snooze.until).toBeGreaterThan(Date.now());
+  });
+
 });
