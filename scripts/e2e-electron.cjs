@@ -217,7 +217,11 @@ async function browserScenario({ app, page, fixture }) {
   // Verify that the real preload IPC persists a site rule, without claiming
   // that Tauri has Electron's asynchronous permission prompt.
   await openMenuItem(page, { name: 'Разрешения сайтов', exact: true });
-  await page.getByLabel('Геолокация — 127.0.0.1', { exact: true }).selectOption('deny');
+  // The permission row for the current site renders from tab state; give the
+  // panel a generous bounded wait instead of selectOption's implicit 15s.
+  const geolocationSelect = page.getByLabel('Геолокация — 127.0.0.1', { exact: true });
+  await geolocationSelect.waitFor({ timeout: 30_000 });
+  await geolocationSelect.selectOption('deny');
   await page.waitForFunction(() => {
     const rules = JSON.parse(localStorage.getItem('neogara.permissions') || '{}');
     return rules['127.0.0.1']?.geolocation === 'deny';
