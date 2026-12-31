@@ -608,6 +608,28 @@ function createWindow() {
   });
 }
 
+// Report a plain Chrome user agent on web sessions. Electron's default UA
+// carries an "Electron/<version>" token, which makes Google sign-in serve
+// its "JavaScript is disabled" interstitial (their capability probe refuses
+// embedded-looking browsers). The bundled Chromium version keeps the UA
+// honest; only the Electron/app tokens are dropped.
+function browserUserAgent() {
+  const platformToken = {
+    win32: 'Windows NT 10.0; Win64; x64',
+    darwin: 'Macintosh; Intel Mac OS X 10_15_7',
+    linux: 'X11; Linux x86_64',
+  }[process.platform] || 'X11; Linux x86_64';
+  return `Mozilla/5.0 (${platformToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
+}
+
+function applyBrowserUserAgent(target) {
+  try {
+    target.setUserAgent(browserUserAgent());
+  } catch (error) {
+    console.warn('Neogara: could not set browser user agent', error);
+  }
+}
+
 app.whenReady().then(() => {
   app.setName('Neogara');
 
@@ -615,6 +637,9 @@ app.whenReady().then(() => {
   // partition, so their cookies and site data are isolated from normal tabs.
   browserSession = session.fromPartition('persist:neogara');
   incognitoSession = session.fromPartition('neogara-incognito');
+  applyBrowserUserAgent(session.defaultSession);
+  applyBrowserUserAgent(browserSession);
+  applyBrowserUserAgent(incognitoSession);
   // Register from the main process so the sandboxed embedder preload does not
   // need Node's path/url modules (removed from Electron 45 sandboxes).
   for (const [target, id] of [
